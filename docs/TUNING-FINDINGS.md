@@ -22,6 +22,7 @@ Back to the [README](../README.md).
 | [17](#17-the-25gbe-bond-carries-no-outbound-traffic-wifi-7-mlo-is-the-real-path-2026-09-26) | The bond carried no outbound traffic (since re-routed, see 18) |
 | [18](#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13) | Deep audit: zswap shrinker, `-O3`, the thermal ceiling, self-update |
 | [19](#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | `-march=pantherlake` trimmed to this SKU; every kernel warning triaged, no source patch justified; firmware and microcode brought to upstream and automated; the 17 h OOM |
+| [20](#20-why-the-box-is-set-up-the-way-it-is-moved-from-the-readme-2026-11-30) | The reasoning behind the scheduler ordering, CPU frequency policy, power limits, bond mode, boot workarounds and media packages, moved here from the README |
 
 ---
 
@@ -154,7 +155,7 @@ attach. The healthcheck asserts the ordering every boot so this cannot regress s
 | **`nohz_full` / `rcu_nocbs`** | Available in the config (`CONFIG_NO_HZ_FULL=y`, `CONFIG_RCU_NOCB_CPU=y`) and deliberately unused. Both are for pinned, isolated, single-tenant-per-core workloads; on a box with ~70 containers freely scheduled across all 16 cores they cost housekeeping-CPU capacity and gain nothing. |
 | **`mitigations=off`** and per-mitigation opt-outs | Permanently off the table. The box is internet-exposed with published ports. |
 | **`split_lock_mitigate=0`**, `kernel.watchdog=0` | Rejected: the first lets a misbehaving container stall the memory bus for everyone, the second removes hang detection from a machine that is administered remotely. |
-| **RAPL / PL1 / PL2 writes, C-state forcing, `performance` governor pinning** | Unchanged. The 356H is silicon-capped at 80W MTP and light cores releasing power budget is what lets loaded cores turbo. See README section 6. |
+| **RAPL / PL1 / PL2 writes, C-state forcing, `performance` governor pinning** | Unchanged. The 356H is silicon-capped at 80W MTP and light cores releasing power budget is what lets loaded cores turbo. See [section 20](#cpu-frequency-power-limits-and-fans). |
 | **scx_flash explicit `server_mode` flags** | Left alone. `config.toml` sets `default_mode = "Server"`, but per the scx_loader schema a mode only means something if a `[scheds.'flash'] server_mode = [...]` array defines flags, so flash currently runs with its own upstream defaults, confirmed by `ps` showing zero arguments. That is a healthy, supported state (attached, `NRestarts=0`), so the mode line is cosmetic rather than broken and the scheduler was not touched. |
 | **Jumbo frames, `busy_poll`, coalescing changes** | Not pursued: WAN-capped upload workload on a 1500-MTU LAN with mixed clients, and `rx-usecs=3` is already the aggressive end. |
 
@@ -191,7 +192,7 @@ fault. One PCIe root port reporting width `x0` is an empty slot, not a defect.
 2. **WiFi** needs a WiFi 7 AP to reach 320MHz. It is a failover path, so this is low value.
 3. **The Micron 2200 is a Gen3 drive.** x4 Gen3 is its ceiling; only a newer drive changes it.
 4. **Sustained CPU power** is bounded by the 80W MTP silicon cap and the cooler, both
-   BIOS-owned (README section 6).
+   BIOS-owned ([section 20](#cpu-frequency-power-limits-and-fans)).
 5. **`mitigations=auto`** stays. Internet-exposed box; this is a security decision, not a
    missing optimisation.
 
@@ -800,7 +801,7 @@ by the 80W MTP cap: the cap that binds is thermal, about 23W below it.
 - **Section 13, the scx-loader version.** The build fell back to the *default branch* of
   scx-loader when no tag matched scx, so the v1.1.4 release shipped a loader built from v1.1.3
   plus two unreleased commits. It now falls back to the newest release tag.
-- **Section 10 and README section 8, the boot ENOMEM.** `try_primary` belongs to the direct
+- **Section 10 and the README's scheduler notes, the boot ENOMEM.** `try_primary` belongs to the direct
   unit, which is disabled once `scx_loader` owns the scheduler. Under the loader the three
   early failures (10.6s to 11.5s) are absorbed by the loader relaunching the scheduler, which
   attaches at 11.8s, before docker starts at 17.4s.
@@ -922,7 +923,7 @@ flash at the console.
 A hand-placed overlay goes stale the day upstream moves, so this is now a pipeline:
 `build-firmware.yml` builds the selection in `firmware/nuc16pro-firmware.list` from upstream
 daily and publishes `fw-` releases when anything changed, and the updater installs the newest.
-README section 11 has the details. One rollout constraint shaped it: updaters from before this
+The README's firmware section has the details. One rollout constraint shaped it: updaters from before this
 change select their kernel release as "newest release not starting with `scx-`", so an `fw-`
 release would have broken every box still running one. The updater now selects by the `v`
 prefix, and the firmware workflow refuses to publish until the newest kernel release carries
@@ -936,3 +937,112 @@ warrior container), which held 13.8 GB of anonymous RSS. The kswapd warning and 
 stall above both came from that event. The operator removed the container on 2026-11-30. It also bears on the open zswap question in section 18, though it does
 not settle it: a single process outgrowing RAM plus swap would have caused this with the
 shrinker on or off. Re-judge zswap on an uptime window without a runaway container.
+
+## 20. Why the box is set up the way it is (moved from the README, 2026-11-30)
+
+The README now says what the box runs and how to operate it. The reasoning and the measurements
+behind those settings, which used to sit inline there, are collected here so they are kept
+rather than lost.
+
+### sched_ext: boot ordering and the early ENOMEM
+
+`scx_flash` is the primary scheduler: an EDF scheduler with per-task latency weights that
+favours tasks that yield early and deprioritises batch work that burns its full slice, which
+suits Plex transcodes running beside interactive streaming and heavy networking. `scx_lavd` is
+topology-aware for P/E/LP-E, but has a documented E-core over-prioritisation issue on the
+sibling Lunar Lake, so it stays last in the fallback chain.
+
+sched_ext runs `ops.cgroup_init()` once for every existing cgroup at attach time. Attaching in
+the middle of the container start storm meant about 175 cgroups in one batch under boot slab
+pressure, which failed `-ENOMEM` and demoted the box to a fallback scheduler. So the scheduler
+unit is ordered `After=basic.target` and `Before=docker.service`: it attaches while only a
+handful of cgroups exist, and each container's cgroup is initialised as it starts. A residual
+early failure still happens and is harmless. Measured on 2026-11-13: three `-ENOMEM` failures
+between 10.6 s and 11.5 s, the scheduler attached at 11.8 s, and `docker.service` started at
+17.4 s, so every container was scheduled by `scx_flash` from the start. `scx_loader` relaunches
+the scheduler until it attaches and shows `NRestarts=0`, because the daemon itself never dies.
+Where it is absent, the direct unit's start script uses a bounded `try_primary` retry, then the
+fallback chain, and confirms each candidate really attached (`/sys/kernel/sched_ext/root/ops`)
+before keeping it.
+
+### CPU frequency, power limits and fans
+
+The cpufreq governor stays `powersave` on purpose. Under `intel_pstate` active mode with HWP the
+name is misleading: the hardware scales each core from about 400 MHz idle to about 4.7 GHz on
+demand, biased toward performance by `EPP=performance` and `hwp_dynamic_boost=1`. Pinning the
+`performance` governor would hold idle cores at their highest P-state too, spending power budget
+that, under the package's 80 W limit, is better given to the loaded cores.
+`power-profiles-daemon` is masked so one unit owns these settings. `platform_profile` (the
+firmware's DPTF power slider) boots as `balanced` and is set to `performance`.
+
+The OS does not write power limits. The Core Ultra 7 356H is capped at its 80 W Maximum Turbo
+Power, and on this box the package stayed at about 80 W under stress even with RAPL raised to
+104 W, so a higher write does nothing and a lower one only throttles. Sustained all-core load is
+limited by the cooler at about 57 W and 95 C (section 18). PL1, PL2, Tau and the fan curves are
+the BIOS's, and fan RPM is not exposed through hwmon on this board, so temperatures are the
+signal to watch. The power unit only touches settings inside the BIOS envelope: EPB 0, NVMe
+`nr_requests=1023`, igc rings at 4096, and the package passive trip raised to TjMax (100 C) so
+the kernel does not throttle before hardware PROCHOT. That trip is a CPU throttle threshold,
+not a fan setting.
+
+### I/O scheduler autoload
+
+ADIOS is built as a module and, unlike BFQ, has no `<name>-iosched` autoload alias. Without
+`modules-load.d` loading it at boot, the udev rule that selects it silently does nothing and
+SSDs and NVMe fall back to `mq-deadline` or `none`.
+
+### Boot on a headless machine
+
+The stock `plymouth-quit-wait.service` runs `plymouth --wait` with no timeout. With no graphical
+handoff on this box it blocked `multi-user.target` indefinitely, which starved every unit
+ordered after it, the tuning oneshots included. A drop-in replaces it with a no-op, and
+`splash` is removed from the kernel command line for the same reason. On the same command line,
+`tsc=reliable` skips the clocksource watchdog on a TSC that is constant, nonstop and of known
+frequency, and `nmi_watchdog=0` frees the per-core performance counter the hard-lockup detector
+holds (soft and hard lockup detection through `kernel.watchdog` stay on). `zswap.zpool=z3fold`
+was dropped when z3fold was removed upstream; zswap uses zsmalloc by default.
+
+### The bond
+
+The two I226-V ports are bonded `balance-xor`, because the upstream switch (a Grandstream
+GWN7721) supports static link aggregation only, not LACP. The bond mode has to match the switch
+(static trunk with `balance-xor`, LACP with `802.3ad`) or the link flaps. With `802.3ad`, a
+`Partner Mac` of all zeros in `/proc/net/bonding/bond0` means the switch is not speaking LACP on
+those ports; `tcpdump -i <slave> -nne ether proto 0x8809` then shows only the NUC's own MACs.
+
+The transmit hash is `layer3+4` rather than the commonly suggested `layer2`. The hash is a local
+choice of which port each outgoing flow uses, and internet-bound traffic all goes to the
+router's single MAC, so `layer2` would put all of it on one port. Receive distribution is the
+switch's own hash. A single TCP stream still tops out at one port's 2.5 Gbps: a bond spreads
+concurrent flows, it does not speed up one transfer, and internet traffic is capped by the WAN
+anyway. Wi-Fi cannot be bonded with Ethernet for throughput and is the failover path.
+
+Routing lives in the box's network configuration, not this repo. On 2026-09-26 the bond held an
+address but no route and all egress went over Wi-Fi (section 17); by 2026-11-13 the bond held the
+default route again. The health check prints which interface holds the default route. The
+`netplan apply` line "systemd-networkd ... Falling back to a hard restart" is harmless on this
+NetworkManager-rendered box. The bond is applied by hand once, never by the updater, because an
+unattended bond change could leave the box unreachable if the switch side changed.
+
+### Media userspace
+
+`intel-gsc` must stay out of the updater's apt line. It is not in the Ubuntu 26.04 archive, and
+apt checks the whole package list before installing anything, so one missing name aborted the
+whole transaction and left VA-API without its driver. The kernel's GSC firmware is unrelated to
+that package. Plex ships its own iHD driver and VA libraries inside its container, so it
+transcodes without the host stack; the host packages matter for anything else that uses
+`/dev/dri` with the host's `iHD_drv_video.so`. `intel_gpu_top` lists the GPU but cannot read
+engine load under `xe` (`Failed to detect engines... i915 PMU`), because it expects i915's PMU;
+`nvtop` reads `xe` telemetry correctly.
+
+### Build pipeline details
+
+The QEMU boot test runs on AMD EPYC runners, not Panther Lake, and still means something: the
+kernel is compiled with SSE and AVX code generation off, and the extensions Panther Lake adds
+over x86-64-v3 are only used through intrinsics or CPUID-checked alternatives (section 19). An
+`invalid opcode` failure in that test would mean the assumption broke. Release tags carried
+`x86_64v3` until 2026-11-30 and lacked the `nuc16pro-` segment before 2026-09-13; the updater
+and the drift check read only the version. The Oracle A1 fallback workflow has been disabled,
+with its runner offline, since at least 2026-11-13. Until 2026-11-13 the updater rebuilt every
+initramfs nightly, about a minute of CPU and a 1.0 to 1.4 GB memory peak, whether or not
+anything had changed.
