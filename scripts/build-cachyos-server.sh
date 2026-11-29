@@ -268,7 +268,7 @@ OPT_LEVEL=O2
 grep -qE '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y$' .config && OPT_LEVEL=O3
 X86_LEVEL="$(sed -n 's/^CONFIG_X86_64_VERSION=//p' .config)"
 [ "$OPT_LEVEL" = O3 ] || echo "warn: CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3 did not apply, this kernel is -O2"
-[ "${X86_LEVEL:-}" = 3 ] || echo "warn: CONFIG_X86_64_VERSION is '${X86_LEVEL:-unset}', expected 3 (KCFLAGS still passes -march=x86-64-v3)"
+[ "${X86_LEVEL:-}" = 3 ] || echo "warn: CONFIG_X86_64_VERSION is '${X86_LEVEL:-unset}', expected 3 (KCFLAGS still sets the Panther Lake target)"
 
 _check_ym  CONFIG_TCP_CONG_BBR
 _check_ym  CONFIG_IWLWIFI
@@ -347,19 +347,44 @@ msg "build"
 JOBS="${BUILD_JOBS:-$(nproc)}"
 echo "build jobs: ${JOBS} (nproc=$(nproc), BUILD_JOBS=${BUILD_JOBS:-unset})"
 
+# Code generation targets the Core Ultra 7 356H itself. clang's pantherlake target enables
+# four extensions this SKU does not have (ENQCMD, PCONFIG, PREFETCHI, SGX) and omits one it
+# does (WBNOINVD); with those five corrections the predefined feature macros are identical to
+# `clang -march=native` run on the box (clang 21.1.8, 2026-11-30). KCFLAGS is appended after
+# the arch Makefile's -march=x86-64-v3, so it is the one that applies to every C object.
+# Kconfig stays at GENERIC_CPU / X86_64_VERSION=3 on purpose: that is the floor for the
+# boot-time required-feature check and the Rust target, and it needs no source patch that
+# could stop applying when CachyOS edits Kconfig.cpu.
+CPU_FLAGS=(-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd)
+CPU_CFLAGS="${CPU_FLAGS[*]}"
+echo "cpu flags: ${CPU_CFLAGS}"
+# Fail before a multi-hour build if this clang does not know one of the flags.
+clang "${CPU_FLAGS[@]}" -Werror=unused-command-line-argument -E -x c /dev/null -o /dev/null
+
 # ARCH=x86_64         - explicit target (matches KBUILD_DEBARCH, prevents ambiguity)
 # LLVM=1 LLVM_IAS=1   - full LLVM toolchain (clang + lld + llvm-ar etc.)
 # CC                  - ccache wraps clang transparently; no cross target needed
-# KCFLAGS             - march=x86-64-v3 even if GENERIC_CPU3 is absent from Kconfig
+# KCFLAGS             - the Panther Lake code generation flags above
 # KBUILD_DEBARCH=amd64 - ensures amd64-tagged debs on the native x86-64 host
 make ARCH=x86_64 LLVM=1 LLVM_IAS=1 \
   CC="ccache clang" \
-  KCFLAGS="-march=x86-64-v3 -mtune=generic" \
+  KCFLAGS="${CPU_CFLAGS}" \
   KBUILD_DEBARCH=amd64 \
   KDEB_PKGVERSION="${KVER}-${PKGREL}-cachyos" \
   KBUILD_BUILD_USER=github \
   KBUILD_BUILD_HOST=actions \
   -j"${JOBS}" bindeb-pkg
+
+msg "verifying cpu target"
+# Read the flags an object was really compiled with, not what was asked for: the last -march
+# on the command line wins, so that is the one checked. Reported, not enforced, like OPT_LEVEL.
+CPU_TARGET=unknown
+CMD_FILE="kernel/sched/.core.o.cmd"
+if [ -f "$CMD_FILE" ]; then
+  CPU_TARGET="$(grep -oE -- '-march=[a-z0-9-]+' "$CMD_FILE" | tail -1 | sed 's/^-march=//')"
+fi
+echo "cpu target in ${CMD_FILE}: ${CPU_TARGET:-unknown}"
+[ "$CPU_TARGET" = pantherlake ] || echo "warn: objects were not built for pantherlake (got '${CPU_TARGET:-unknown}')"
 
 msg "collecting release assets"
 rm -rf "$DIST"
@@ -386,7 +411,9 @@ BUILD_DATE_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 KERNEL_LOCALVERSION=-cachyos-edge-nuc16pro-servermax
 SCHEDULER=eevdf-base
 SCHED_EXT=compiled-in-schedulers-loaded-from-userspace
-CPU_TARGET=x86-64-v3
+CPU_TARGET=${CPU_TARGET:-unknown}
+CPU_CFLAGS="${CPU_CFLAGS}"
+KCONFIG_CPU_FLOOR=x86-64-v${X86_LEVEL:-unset}
 OPT_LEVEL=${OPT_LEVEL}
 TIMER_HZ=100
 LTO=ThinLTO

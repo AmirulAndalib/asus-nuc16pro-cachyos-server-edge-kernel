@@ -60,7 +60,7 @@ Tracks `linux-cachyos-server`, CachyOS stable server variant with server-optimiz
 | Storage        | 2x NVMe; measured link: Crucial P310 Gen4 x4, Micron 2200 Gen3 x4 ([audit](docs/TUNING-FINDINGS.md#11-hardware-ceiling-audit))    |
 | Memory         | DDR5 CSO-DIMM; fitted 2x16GB DDR5-4800 at 4800 MT/s, dual controller ([audit](docs/TUNING-FINDINGS.md#11-hardware-ceiling-audit)) |
 | Connectivity   | Thunderbolt 4 / USB4 x2, USB 3.2 Gen 2x2 (20 Gbps)                                                                               |
-| Architecture   | x86-64-v3                                                                                                                        |
+| Architecture   | Panther Lake (`-march=pantherlake`, trimmed to this SKU), x86-64-v3 Kconfig floor                                                 |
 | Target OS      | Ubuntu 26.04 LTS (amd64)                                                                                                         |
 | Kernel base    | [linux-cachyos-server](https://github.com/CachyOS/linux-cachyos)                                                                  |
 | Package format | Debian/Ubuntu `.deb`                                                                                                            |
@@ -80,7 +80,7 @@ established by measurement; the number behind them is in
 | sched_ext       | Compiled in (`CONFIG_SCHED_CLASS_EXT=y`). `scx_loader` starts `scx_flash` before the docker fleet (drop-in orders it `After=basic.target Before=docker.service`) and relaunches it until it attaches; a direct unit with a verified fallback chain takes over if the loader is absent |
 | Compiler        | LLVM / Clang + LLD, `-O3` (the CachyOS default; see [finding 18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13))                                                                     |
 | LTO             | ThinLTO                                                                                                                                                                                                                                       |
-| CPU target      | x86-64-v3 (AVX2, BMI2, FMA, LZCNT). v4 is impossible on this silicon: no AVX-512 ([audit](docs/TUNING-FINDINGS.md#11-hardware-ceiling-audit))                                                                                                  |
+| CPU target      | `-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd`: the same feature set as `-march=native` on this CPU ([finding 19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30)). Kconfig stays at x86-64-v3; v4 is impossible on this silicon: no AVX-512 ([audit](docs/TUNING-FINDINGS.md#11-hardware-ceiling-audit)) |
 | Timer frequency | 100 Hz (`CONFIG_HZ_100`)                                                                                                                                                                                                                    |
 | Preemption      | Lazy (`preempt=lazy`, throughput lean; RT-class IRQs preempt immediately)                                                                                                                                                                   |
 | Cgroup v2       | Full stack (CFS_BANDWIDTH, all controllers)                                                                                                                                                                                                   |
@@ -189,13 +189,14 @@ Two build paths are defined and produce identical `.deb` packages. The GitHub-ho
 ```text
 GHA ubuntu-latest (native x86-64, daily 09:00 UTC)
   -> make ARCH=x86_64 LLVM=1 LLVM_IAS=1 CC="ccache clang"
-  -> KCFLAGS="-march=x86-64-v3" KBUILD_DEBARCH=amd64
+  -> KCFLAGS="-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd"
+  -> KBUILD_DEBARCH=amd64
   -> .deb (amd64)
 
 Oracle A1 self-hosted (ARM64, daily 21:00 UTC, 12 h after GHA)
   -> make ARCH=x86_64 LLVM=1 LLVM_IAS=1 CC="ccache clang"
      (clang is a cross-compiler; no CROSS_COMPILE= needed with LLVM=1)
-  -> KCFLAGS="-march=x86-64-v3" KBUILD_DEBARCH=amd64
+  -> same KCFLAGS, KBUILD_DEBARCH=amd64
   -> .deb (amd64)
 ```
 
@@ -206,12 +207,12 @@ Both workflows run a pre-flight check that compares upstream `pkgver` against re
 **GHA workflow** (`build-cachyos-server.yml`):
 
 - **Docker Buildx**: builder image layers cached in GHA cache (`type=gha`); warm builds skip the ~5-minute package install
-- **ccache**: 8 GB, persisted via `actions/cache`, keyed on kernel version (`ccache-Linux-x86_64v3-{kver}`); incremental rebuilds skip unchanged translation units
+- **ccache**: 8 GB, persisted via `actions/cache`, keyed on kernel version (`ccache-Linux-pantherlake-{kver}`); incremental rebuilds skip unchanged translation units
 
 **Oracle A1 workflow** (`build-cachyos-server-oracle.yml`):
 
 - **Docker**: plain `docker build --pull`; the persistent self-hosted runner keeps Docker's own layer cache between runs, no GHA cache used
-- **ccache**: 8 GB, persisted via `actions/cache`, keyed separately (`ccache-Linux-aarch64-cross-x86_64v3-{kver}`); separate from the GHA cache bucket
+- **ccache**: 8 GB, persisted via `actions/cache`, keyed separately (`ccache-Linux-aarch64-cross-pantherlake-{kver}`); separate from the GHA cache bucket
 
 ### Build environment
 
@@ -229,7 +230,7 @@ The BTF+ThinLTO peak can spike past available RAM during linking; swap prevents 
 
 After building, each workflow checks the kernel. On failure the build stops and no release is created.
 
-- **GHA**: boots the kernel in `qemu-system-x86_64` with KVM. A minimal busybox initramfs runs as init, prints `BOOT_TEST_SUCCESS`, and poweroffs. The workflow runs `sudo chmod 666 /dev/kvm` before the test because GHA runners have `/dev/kvm` owned by `root:kvm` (660) and the runner user is not in the kvm group.
+- **GHA**: boots the kernel in `qemu-system-x86_64` with KVM. A minimal busybox initramfs runs as init, prints `BOOT_TEST_SUCCESS`, and poweroffs. The workflow runs `sudo chmod 666 /dev/kvm` before the test because GHA runners have `/dev/kvm` owned by `root:kvm` (660) and the runner user is not in the kvm group. The runners are AMD EPYC, not Panther Lake, and the test still applies: the kernel is built with SSE and AVX code generation off, and the Panther Lake extensions it gains over x86-64-v3 (MOVDIRI, SERIALIZE, CMPCCXADD and the rest) are only emitted through explicit intrinsics or the kernel's own alternatives, which check CPUID first. If the test ever fails with an invalid opcode, that assumption broke and the log names the instruction.
 - **Oracle A1**: no boot test. QEMU TCG emulation of x86-64 on ARM64 takes 20-30 minutes per boot, too slow for CI. Instead, the .deb contents are validated (vmlinuz present, modules tree present, arch=amd64). GHA validates boot correctness before Oracle runs.
 
 ### Release assets
@@ -243,13 +244,15 @@ After building, each workflow checks the kernel. On failure the build stops and 
 
 The kernel source tarball is verified against the checksum recorded in the CachyOS PKGBUILD before it is unpacked, and the build stops if they differ or no checksum is published.
 
-Release tag format: `v{KERNEL}-cachyos-servermax-nuc16pro-x86_64v3-{YYYYMMDD}.{RUN}`
+Release tag format: `v{KERNEL}-cachyos-servermax-nuc16pro-pantherlake-{YYYYMMDD}.{RUN}`
 
-Example: `v7.2.4-cachyos-servermax-nuc16pro-x86_64v3-20260909.140`
+Example: `v7.3.6-cachyos-servermax-nuc16pro-pantherlake-20261130.230`
 
-Tags published before 2026-09-13 omit the `nuc16pro-` segment. Everything that reads
-these tags (the build preflight, the drift check, the on-box updater) accepts both forms,
-so older releases stay discoverable.
+Tags published before 2026-11-30 carry `x86_64v3` in place of `pantherlake`, and tags
+before 2026-09-13 also omit the `nuc16pro-` segment. The on-box updater and the drift check
+read the kernel version only, so every form stays discoverable. The build preflight counts
+only `pantherlake` releases as already built, so the first Panther Lake build of a version
+that already has an x86-64-v3 release is not skipped.
 
 RC kernels are published as pre-releases.
 

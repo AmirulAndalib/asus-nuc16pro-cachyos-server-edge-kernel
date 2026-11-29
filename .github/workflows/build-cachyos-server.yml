@@ -36,7 +36,7 @@ defaults:
 
 jobs:
   build:
-    name: Build CachyOS ServerMax kernel for NUC 16 Pro, native x86-64-v3 amd64
+    name: Build CachyOS ServerMax kernel for NUC 16 Pro, Panther Lake amd64
     runs-on: ubuntu-latest
     timeout-minutes: 360
     permissions:
@@ -130,7 +130,9 @@ jobs:
           if [ "$FORCE_BUILD" = "true" ]; then
             echo "FORCE: skipping version check, building regardless"
             echo "skip=false" >> "$GITHUB_OUTPUT"
-          elif echo "$RECENT" | grep -qE "v${KVER}-cachyos-servermax-(nuc16pro-)?x86_64v3-"; then
+          # Only Panther Lake builds count: an x86-64-v3 release of the same version is the
+          # previous build target and must not stop the first pantherlake build of it.
+          elif echo "$RECENT" | grep -qE "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-"; then
             echo "SKIP: $KVER already has a servermax release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             {
@@ -216,9 +218,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/ccache-cachyos
-          key: ccache-${{ runner.os }}-x86_64v3-${{ steps.preflight.outputs.kver }}
+          key: ccache-${{ runner.os }}-pantherlake-${{ steps.preflight.outputs.kver }}
           restore-keys: |
-            ccache-${{ runner.os }}-x86_64v3-
+            ccache-${{ runner.os }}-pantherlake-
             ccache-${{ runner.os }}-
 
       - name: Set up Docker Buildx
@@ -401,7 +403,7 @@ jobs:
           BUILD_DATE_NODASH="$(date -u +%Y%m%d)"
           CHECKSUMS="$(cat dist/SHA256SUMS)"
 
-          TAG="v${KERNEL_VERSION}-cachyos-servermax-nuc16pro-x86_64v3-${BUILD_DATE_NODASH}.${GITHUB_RUN_NUMBER}"
+          TAG="v${KERNEL_VERSION}-cachyos-servermax-nuc16pro-pantherlake-${BUILD_DATE_NODASH}.${GITHUB_RUN_NUMBER}"
           TITLE="Linux ${KERNEL_VERSION} • CachyOS ServerMax • ASUS NUC 16 Pro • ${BUILD_DATE}"
 
           PRERELEASE_OPTS=()
@@ -421,7 +423,7 @@ jobs:
           - Compiler: LLVM / Clang \`${CLANG_VERSION}\` + LLD \`${LLD_VERSION}\`
           - LTO: \`${LTO}\`
           - Optimisation level: \`-${OPT_LEVEL}\`
-          - CPU target: \`${CPU_TARGET}\`
+          - CPU target: \`${CPU_TARGET}\` (\`${CPU_CFLAGS}\`, read back from the compiled objects), Kconfig floor \`${KCONFIG_CPU_FLOOR}\`
           - Timer frequency: \`${TIMER_HZ} Hz\`
           - Preemption model: \`${PREEMPT}\`
           - THP: \`${THP}\`

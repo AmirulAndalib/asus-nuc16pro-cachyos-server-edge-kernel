@@ -137,7 +137,7 @@ jobs:
           if [ "$FORCE_BUILD" = "true" ]; then
             echo "FORCE: skipping version check, building regardless"
             echo "skip=false" >> "$GITHUB_OUTPUT"
-          elif echo "$RECENT" | grep -qE "v${KVER}-cachyos-servermax-(nuc16pro-)?x86_64v3-"; then
+          elif echo "$RECENT" | grep -qE "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-"; then
             echo "SKIP: $KVER already has a servermax release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             {
@@ -207,9 +207,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/ccache-cachyos
-          key: ccache-${{ runner.os }}-aarch64-cross-x86_64v3-${{ steps.preflight.outputs.kver }}
+          key: ccache-${{ runner.os }}-aarch64-cross-pantherlake-${{ steps.preflight.outputs.kver }}
           restore-keys: |
-            ccache-${{ runner.os }}-aarch64-cross-x86_64v3-
+            ccache-${{ runner.os }}-aarch64-cross-pantherlake-
             ccache-${{ runner.os }}-aarch64-
 
       - name: Build builder image
@@ -389,7 +389,7 @@ jobs:
           BUILD_DATE_NODASH="$(date -u +%Y%m%d)"
           CHECKSUMS="$(cat dist/SHA256SUMS)"
 
-          TAG="v${KERNEL_VERSION}-cachyos-servermax-nuc16pro-x86_64v3-${BUILD_DATE_NODASH}.${GITHUB_RUN_NUMBER}"
+          TAG="v${KERNEL_VERSION}-cachyos-servermax-nuc16pro-pantherlake-${BUILD_DATE_NODASH}.${GITHUB_RUN_NUMBER}"
           TITLE="Linux ${KERNEL_VERSION} • CachyOS ServerMax • ASUS NUC 16 Pro • ${BUILD_DATE}"
 
           PRERELEASE_OPTS=()
@@ -409,7 +409,7 @@ jobs:
           - Compiler: LLVM / Clang \`${CLANG_VERSION}\` + LLD \`${LLD_VERSION}\`
           - LTO: \`${LTO}\`
           - Optimisation level: \`-${OPT_LEVEL}\`
-          - CPU target: \`${CPU_TARGET}\`
+          - CPU target: \`${CPU_TARGET}\` (\`${CPU_CFLAGS}\`, read back from the compiled objects), Kconfig floor \`${KCONFIG_CPU_FLOOR}\`
           - Timer frequency: \`${TIMER_HZ} Hz\`
           - Preemption model: \`${PREEMPT}\`
           - THP: \`${THP}\`

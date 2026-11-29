@@ -50,7 +50,7 @@ rm -rf "$INITRD_DIR"
 echo "boot-test: initrd = $(wc -c < "$INITRD_IMG") bytes"
 
 # Boot kernel in QEMU/KVM.
-# -cpu host      pass through host CPU features (kernel needs AVX2/BMI2 for x86-64-v3)
+# -cpu host      pass through host CPU features (the x86-64-v3 Kconfig floor needs AVX2/BMI2)
 # -no-reboot     QEMU exits when guest poweroffs (clean) or panics+reboots (via panic=1)
 # -display none  no graphics
 # panic=1        kernel reboots 1 s after any panic so QEMU exits rather than hanging

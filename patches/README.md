@@ -52,5 +52,11 @@ patch -p1 --forward --fuzz=0 --dry-run < patches/0001-my-fix.patch
 
 ## Current patches
 
-None. The directory is intentionally empty at initial setup. Config-only tuning
-lives in `config/servermax.config` and requires no source patches.
+None. Config-only tuning lives in `config/servermax.config`, and the Panther Lake code
+generation flags are passed through `KCFLAGS` in `scripts/build-cachyos-server.sh`, not a
+Kconfig patch, so a CachyOS edit to `Kconfig.cpu` cannot block a security release.
+
+Every kernel warning on the box was triaged for a patch on 2026-11-30 and none justified one;
+the reasons are in [finding 19](../docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30).
+A patch belongs here only when it fixes a fault seen on this hardware and an upstream fix exists
+that is not yet in the CachyOS tree.

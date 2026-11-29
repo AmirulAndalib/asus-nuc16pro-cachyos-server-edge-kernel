@@ -21,6 +21,7 @@ Back to the [README](../README.md).
 | [16](#16-three-way-benchmark-stock-vs-servermax-vs-ultimate-2026-09-26) | Three-way benchmark: the candidates measured as noise |
 | [17](#17-the-25gbe-bond-carries-no-outbound-traffic-wifi-7-mlo-is-the-real-path-2026-09-26) | The bond carried no outbound traffic (since re-routed, see 18) |
 | [18](#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13) | Deep audit: zswap shrinker, `-O3`, the thermal ceiling, self-update |
+| [19](#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | `-march=pantherlake` trimmed to this SKU; every kernel warning triaged, no source patch justified; the 17 h OOM |
 
 ---
 
@@ -830,8 +831,67 @@ months).
 
 | candidate | why not |
 | --------- | ------- |
-| `-march=pantherlake` or `-mtune=pantherlake` | The kernel is built without SSE/AVX code generation, so the gain is small, and CPU-specific instructions would crash the QEMU/KVM boot test on the build runner, which is the only gate between a build and an unattended install. |
+| `-march=pantherlake` or `-mtune=pantherlake` | Not shipped on 2026-11-13; shipped on 2026-11-30 at the operator's request, see [finding 19](#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30). The boot-test concern in the original row was wrong: the extra extensions are only emitted through intrinsics, so the kernel still boots on the EPYC build runner. |
 | AutoFDO / Propeller kernel | Supported by this tree (`CONFIG_AUTOFDO_CLANG`) and the largest remaining compiler lever, but it needs an LBR profile collected on this box, a profile conversion step and a rebuild loop. A project of its own, not an audit fix. |
 | Raising `vm.swappiness` now that zswap keeps pages in RAM | Plausible, since compressed RAM is cheaper than re-reading page cache from disk. Change one thing at a time: let the shrinker change settle and read `pswpin` and PSI first. |
 | zswap `lz4` instead of `zstd` | The harness has a mode for it. Not run in this pass; with the shrinker off the decompress path matters more, so it is the next measurement to take. |
 | Releasing the 512MB kdump reservation | Real RAM on a memory-bound box, but it buys crash dumps on a remotely administered machine. Operator decision; the healthcheck now reports it. |
+
+## 19. Panther Lake code generation, and a driver patch triage (2026-11-30)
+
+### The CPU target
+
+Shipped at the operator's request. No benchmark stands behind it, and none is likely to: the
+kernel is compiled with SSE and AVX code generation off, so what changes is instruction
+scheduling and cost tuning plus a handful of integer extensions. By the measurement rule in
+[section 12](#12-verification-discipline) this is a build choice, not a measured win.
+
+How the flags were chosen, on the box with its own compiler (clang 21.1.8):
+
+- `clang -march=native` resolves to `-target-cpu pantherlake`.
+- `-march=pantherlake` alone enables four extensions this SKU lacks (ENQCMD, PCONFIG,
+  PREFETCHI, SGX) and leaves out one it has (WBNOINVD).
+- `-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd` produces
+  a predefined-macro set identical to `-march=native` (`comm` of the two sorted lists is
+  empty in both directions).
+
+Why `KCFLAGS` and not a Kconfig patch: CachyOS's `Kconfig.cpu` offers only `GENERIC_CPU`,
+`MZEN4` and `X86_NATIVE_CPU`. `X86_NATIVE_CPU` is unusable because the build runs on GitHub's
+AMD runners, and a custom `MPANTHERLAKE` patch is applied fail-hard at fuzz 0, so the first
+CachyOS edit to that file would stop a security release from building. `KCFLAGS` lands after
+the arch Makefile's `-march=x86-64-v3`, so it decides code generation for every C object, and
+Kconfig stays at `GENERIC_CPU` / `X86_64_VERSION=3` as the floor for the boot-time
+required-feature check. The build reads the last `-march` back out of
+`kernel/sched/.core.o.cmd` and writes it to `CPU_TARGET` in `BUILD_MANIFEST`. Release tags now
+carry `pantherlake` in place of `x86_64v3`.
+
+What it gains over v3 in kernel code: ADX, CLFLUSHOPT, CLWB, CMPCCXADD, FSGSBASE, HRESET,
+INVPCID, MOVDIRI, MOVDIR64B, PKU, PREFETCHW, PTWRITE, RDPID, RDRND, RDSEED, SERIALIZE, SHSTK,
+UINTR, WAITPKG, WBNOINVD and the XSAVE variants, plus Panther Lake tuning. All except
+PREFETCHW are reached only through intrinsics or the kernel's alternatives, which check CPUID
+first. That is why the QEMU/KVM boot test on the AMD EPYC runner stays meaningful; the old
+rejection in section 18 that said it would crash was wrong.
+
+First build after the change: expect 0% ccache hits, since the flags are part of every hash.
+
+### Every kernel warning on the running 7.3.6, and why none gets a patch
+
+| message | verdict |
+| ------- | ------- |
+| `WARNING: mm/page_alloc.c:4839` in `__alloc_pages_slowpath`, kswapd0, through `ext4_evict_inode` / `ovl_destroy_inode` / `prune_dcache_sb` | Known upstream: a `__GFP_NOFAIL` allocation from reclaim context, where kswapd carries `PF_MEMALLOC`. Reported on LKML in 2025 and 2026 with no merged fix; the ext4 patch that skips NOFAIL under `PF_MEMALLOC` was rejected because it turns a warning into a filesystem error. Fired once, under the memory pressure below. Carrying that patch would hide a real failure, so no. |
+| `xe ... GSC header readout indicates error: 3`, `HuC: invalid GSC reply for version query` | Cosmetic. `huc_info` on GT1 reads `status: RUNNING`, firmware `ptl_huc.bin` 10.3.3, so HuC is authenticated through GuC and media encode is unaffected. |
+| `iwlwifi ... iwlwifi-sc-a0-wh-b0-c107.ucode failed with error -2` (c104 to c107) | The driver probes newest firmware first; the installed linux-firmware has an older API and the card loads it. Not a driver bug. |
+| `i801_smbus ... SMBus is busy, can't use it!` | The BIOS owns the SMBus. Expected on this board. |
+| `ucsi_acpi ... PPM init failed`, `intel-hid ... failed to enable HID power button`, ACPI `AE_NOT_FOUND` in `\_SB.DPTF` | BIOS / ACPI table defects (BIOS GDPTL579.0041). Fixed by a BIOS update, not by the kernel. |
+| `Bluetooth: hci0: Failed to get mac access -62` | Recovered at probe; hci0 works and Home Assistant BLE uses it. |
+| `sched_ext: flash ... watchdog timeout`, `runnable task stall ... on CPU 8` | A symptom of the OOM below, not a scheduler bug. scx_loader relaunched scx_flash within the same second. |
+
+### The 17 h OOM
+
+At about 17 h of uptime the box ran out of memory: free swap 216 kB of 32 GB, anonymous memory
+about 22 GB, zswap pool about 6.2 GB. The OOM killer took `wget-at-nss` (the ArchiveTeam
+warrior container), which held 13.8 GB of anonymous RSS. The kswapd warning and the sched_ext
+stall above both came from that event. The fix is a memory limit on that container, which is
+an operator decision. It also bears on the open zswap question in section 18, though it does
+not settle it: a single process outgrowing RAM plus swap would have caused this with the
+shrinker on or off. Re-judge zswap on an uptime window without a runaway container.
