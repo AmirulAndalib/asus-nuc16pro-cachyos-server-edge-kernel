@@ -41,6 +41,11 @@ resolve_sources() {
   for v in LF_COMMIT REGDB_COMMIT UCODE_TAG SOF_TAG; do
     [ -n "${!v}" ] || die "could not resolve $v"
   done
+  # The tags come from third-party API responses and end up in a URL, a git ref and the
+  # manifest; accept only the plain shape they have always had.
+  [[ "$UCODE_TAG" =~ ^microcode-[0-9]{8}$ ]] || die "unexpected microcode tag '$UCODE_TAG'"
+  [[ "$SOF_TAG" =~ ^v[0-9]+(\.[0-9]+)+$ ]] || die "unexpected sof-bin tag '$SOF_TAG'"
+  [[ "$LF_COMMIT$REGDB_COMMIT" =~ ^[0-9a-f]{80}$ ]] || die "unexpected commit id"
   fingerprint
 }
 
@@ -76,11 +81,12 @@ select_into() {
 }
 
 build() {
-  local out="$1" work stage updates ucode
+  local out="$1" stage updates ucode
   mkdir -p "$out"
   out="$(cd "$out" && pwd)"
   work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
+  # shellcheck disable=SC2064  # expand now: $work must be the value the trap removes
+  trap "rm -rf '$work'" EXIT
   stage="$work/stage"
   updates="$stage/lib/firmware/updates"
   ucode="$stage/lib/firmware/intel-ucode"
@@ -106,8 +112,9 @@ build() {
   local sof_ver="${SOF_TAG#v}"
   get -o "$work/sof.tar.gz" "https://github.com/$SOF_REPO/releases/download/$SOF_TAG/sof-bin-$sof_ver.tar.gz"
   tar -xzf "$work/sof.tar.gz" -C "$work"
-  # sof-bin publishes a sha256 for every file it ships; check them before using any
-  (cd "$work/sof-bin-$sof_ver" && sha256sum --quiet --strict -c sha256sum.txt)
+  # sof-bin publishes a sha256 for every file it ships; check them before using any. Its list
+  # separates hash and path with a tab, which sha256sum -c does not accept.
+  (cd "$work/sof-bin-$sof_ver" && tr '\t' ' ' < sha256sum.txt | sed 's/ /  /' | sha256sum --quiet --strict -c -)
   mkdir -p "$work/sof-installed/intel"
   for d in sof-ipc4 sof-ipc4-lib sof-ipc4-tplg; do
     cp -a "$work/sof-bin-$sof_ver/$d" "$work/sof-installed/intel/"
