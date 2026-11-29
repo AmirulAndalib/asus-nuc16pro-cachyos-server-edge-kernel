@@ -64,7 +64,43 @@ sec gpu-xe
 fw=$(journalctl -b -k 2>/dev/null | grep -oE 'GSC firmware from [^ ]+ version [0-9.]+' | tail -1)
 [ -n "$fw" ] && note "$fw"
 if journalctl -b -k 2>/dev/null | grep -q 'PXP requires PTL GSC build'; then
-  note "PXP: unavailable (shipped GSC firmware below kernel's PXP minimum; VA-API transcode unaffected)"
+  note "PXP: unavailable (loaded GSC firmware below the kernel's PXP minimum; VA-API transcode unaffected)"
+fi
+
+sec firmware
+# The fw-* release the updater installed, and what the drivers actually loaded from it this boot.
+fwtag=$(cat /var/lib/nuc16pro-kernel-updater/firmware-release-tag 2>/dev/null || echo "none")
+note "firmware release installed: $fwtag ($(find /lib/firmware/updates \( -type f -o -type l \) 2>/dev/null | wc -l) files in /lib/firmware/updates)"
+journalctl -b -k 2>/dev/null | grep -oE 'loaded firmware version [^ ]+ [^ ]+|Using (GuC|HuC|GSC) firmware from [^ ]+ version [0-9.]+|Finished loading DMC firmware [^ ]+ \([^)]*\)' |
+  sort -u | sed 's/^/  /'
+# Microcode the CPU runs against the newest file on disk for its signature. A newer file that
+# is not running yet means the initramfs or a reboot is still pending.
+ucur=$(sed -n 's/^microcode[[:space:]]*: //p' /proc/cpuinfo 2>/dev/null | head -1)
+ufile="/lib/firmware/intel-ucode/$(awk -F: '/^cpu family/{f=$2} /^model[[:space:]]*:/{m=$2} /^stepping/{s=$2; exit} END{printf "%02x-%02x-%02x", f, m, s}' /proc/cpuinfo)"
+urev=""
+[ -f "$ufile" ] && command -v iucode_tool >/dev/null 2>&1 &&
+  urev=$(iucode_tool -l "$ufile" 2>/dev/null | sed -n 's/.*rev \(0x[0-9a-f]*\).*/\1/p' | head -1)
+if [ -z "$urev" ]; then
+  note "microcode: running ${ucur:-?}, no OS-supplied file for this CPU (${ufile##*/}), so the BIOS copy is in use"
+elif [ $((urev)) -gt $((ucur)) ]; then
+  flag "microcode: running $ucur, $urev is on disk (${ufile##*/}) and loads after an initramfs rebuild and reboot"
+else
+  note "microcode: running $ucur, file on disk $urev"
+fi
+# BIOS against ASUS's newest for this board. Reported, never flashed: a BIOS update needs
+# someone at the box. Read-only HTTPS query, bounded to 15 s; skipped quietly when offline.
+board=$(cat /sys/class/dmi/id/board_name 2>/dev/null)
+bios=$(cat /sys/class/dmi/id/bios_version 2>/dev/null)
+if [ -n "$board" ] && command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  latest=$(curl -fsS --max-time 15 "https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=us&model=${board}&pdhashedid=&cpu=" 2>/dev/null |
+    jq -r '[.Result.Obj[]? | select(.Name == "BIOS") | .Files[]? | .Version] | first // empty' 2>/dev/null)
+  if [ -z "$latest" ]; then
+    note "bios: $bios (could not read ASUS's newest for $board)"
+  elif printf '%s' "$bios" | grep -q "\.0*${latest#0}\."; then
+    note "bios: $bios (newest ASUS release for $board)"
+  else
+    flag "bios: $bios, ASUS publishes $latest for $board (flash it at the console, F7 or the BIOS update menu)"
+  fi
 fi
 
 sec va-api

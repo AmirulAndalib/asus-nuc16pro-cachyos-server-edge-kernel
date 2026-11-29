@@ -1,0 +1,37 @@
+# Firmware this box loads, taken from upstream by scripts/build-firmware.sh.
+#
+# Format: <source> <glob>. Globs are matched inside each source's installed layout, the same
+# layout the distro package would put under /lib/firmware. A symbolic link is kept together
+# with whatever it points at. Everything except microcode lands in /lib/firmware/updates/,
+# which the kernel searches before /lib/firmware/ and no package writes to.
+#
+# The set was read off the running box on 2026-11-30: the firmware names the loaded modules
+# request, the names the drivers logged at boot, and the CPU signature. Add a line when new
+# hardware is fitted; a pattern that matches nothing fails the build.
+
+# GPU, xe on Panther Lake Xe3: GuC, HuC, GSC.
+linux-firmware xe/ptl_*
+# Display engine microcontroller (DMC) for Xe3-LPD, both variants the driver requests.
+linux-firmware i915/xe3lpd_*
+# NPU (intel_vpu).
+linux-firmware intel/vpu/vpu_50xx_*
+# Wi-Fi 7 BE211: sc-a0 MAC with wh-b0 radio. The driver requests the flat names, which link
+# into intel/iwlwifi/. It asks for the newest API it supports and falls back, so every API
+# level upstream ships is included.
+linux-firmware iwlwifi-sc-a0-wh-b0-*
+# Bluetooth on the same module.
+linux-firmware intel/ibt-00a0-01a1-*
+
+# Audio DSP (SOF, IPC4) for Panther Lake: base firmware, loadable modules, topologies.
+sof intel/sof-ipc4/ptl
+sof intel/sof-ipc4-lib/ptl
+sof intel/sof-ipc4-tplg/sof-ptl-*
+
+# Wireless regulatory database and its signature. The kernel checks the signature against
+# the keys built into it before using the database.
+wireless-regdb regulatory.db
+wireless-regdb regulatory.db.p7s
+
+# CPU microcode for Panther Lake (family 6, model 0xcc, every stepping). Loaded from the early
+# initramfs, so it goes to /lib/firmware/intel-ucode/ where the initramfs hook looks for it.
+intel-ucode 06-cc-*

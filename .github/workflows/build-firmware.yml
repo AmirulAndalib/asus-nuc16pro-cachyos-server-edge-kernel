@@ -1,0 +1,211 @@
+name: Build NUC 16 Pro firmware bundle
+
+# Collects the newest upstream firmware this box loads (linux-firmware, SOF, wireless-regdb,
+# Intel CPU microcode), as listed in firmware/nuc16pro-firmware.list, and publishes it as an
+# fw-* release. nuc16pro-kernel-updater.sh installs the newest one. A release is only
+# published when one of the upstream sources or the selection changed.
+
+run-name: >-
+  Firmware bundle (${{ github.event_name == 'workflow_dispatch'
+    && (inputs.publish && (inputs.force && 'manual, forced' || 'manual') || 'manual, dry run')
+    || 'scheduled' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Publish even if nothing upstream changed'
+        required: false
+        default: false
+        type: boolean
+      publish:
+        description: 'Publish a release (off = build and upload a workflow artifact only)'
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    # 13:00 UTC is 01:00-02:00 on the box, ahead of its 04:00 updater run.
+    - cron: "0 13 * * *"
+
+permissions: {}
+
+concurrency:
+  group: nuc16pro-firmware-bundle
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  firmware:
+    name: Build firmware bundle for NUC 16 Pro
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write        # publish the GitHub Release
+      id-token: write        # OIDC token for build provenance signing
+      attestations: write    # write the provenance attestation for the bundle
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: sudo apt-get install -y --no-install-recommends zstd iucode-tool >/dev/null
+
+      - name: Pre-flight - resolve sources and decide
+        id: preflight
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+          PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+        run: |
+          set -euo pipefail
+
+          UCODE_TAG="$(gh api repos/intel/Intel-Linux-Processor-Microcode-Data-Files/releases/latest --jq .tag_name)"
+          SOF_TAG="$(gh api repos/thesofproject/sof-bin/releases/latest --jq .tag_name)"
+          export UCODE_TAG SOF_TAG
+          WANT="$(bash scripts/build-firmware.sh fingerprint)"
+          echo "ucode_tag=$UCODE_TAG" >> "$GITHUB_OUTPUT"
+          echo "sof_tag=$SOF_TAG"     >> "$GITHUB_OUTPUT"
+          echo "intel microcode: $UCODE_TAG"
+          echo "sof-bin:         $SOF_TAG"
+          echo "fingerprint:     $WANT"
+
+          # The updater picks its kernel release by tag. Updaters from before 2026-11-30 took
+          # "newest release that is not scx-*", so an fw- release would read to them as a kernel
+          # release with no image and fail every run. Publish only once the newest kernel
+          # release ships an updater that selects kernel tags by their v prefix: that is the
+          # copy every box installs at its next run.
+          KTAG="$(gh release list --repo "$REPO" --limit 100 --json tagName --jq '.[].tagName' | grep -m1 '^v' || true)"
+          SAFE=false
+          if [ -n "$KTAG" ]; then
+            tmp="$(mktemp -d)"
+            if gh release download "$KTAG" --repo "$REPO" -p nuc16pro-kernel-updater.sh -D "$tmp" 2>/dev/null &&
+               grep -qF 'select(.tag_name | startswith("v"))' "$tmp/nuc16pro-kernel-updater.sh"; then
+              SAFE=true
+            fi
+            rm -rf "$tmp"
+          fi
+          echo "newest kernel release $KTAG ships an fw-aware updater: $SAFE"
+
+          HAVE=""
+          FTAG="$(gh release list --repo "$REPO" --limit 100 --json tagName --jq '.[].tagName' | grep -m1 '^fw-' || true)"
+          if [ -n "$FTAG" ]; then
+            tmp="$(mktemp -d)"
+            gh release download "$FTAG" --repo "$REPO" -p MANIFEST -D "$tmp" 2>/dev/null || true
+            HAVE="$(sed -n 's/^SOURCE_FINGERPRINT=//p' "$tmp/MANIFEST" 2>/dev/null || true)"
+            rm -rf "$tmp"
+          fi
+          echo "newest firmware release: ${FTAG:-none} (${HAVE:-no fingerprint})"
+
+          BUILD=true
+          PUBLISH_NOW="$PUBLISH"
+          if [ "$WANT" = "$HAVE" ] && [ "$FORCE" != "true" ] && [ "$PUBLISH" = "true" ]; then
+            BUILD=false
+            echo "### Skipped: upstream unchanged since $FTAG" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$SAFE" != "true" ] && [ "$PUBLISH" = "true" ]; then
+            PUBLISH_NOW=false
+            {
+              echo "### Not published"
+              echo "The newest kernel release (\`${KTAG:-none}\`) still ships an updater that would"
+              echo "read an fw- release as a kernel release. The bundle is built and kept as a"
+              echo "workflow artifact; it publishes on the first run after a kernel release with"
+              echo "the current updater."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "build=$BUILD"             >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH_NOW"     >> "$GITHUB_OUTPUT"
+
+      # No token in this step: it runs upstream's copy-firmware.sh.
+      - name: Build bundle
+        if: steps.preflight.outputs.build == 'true'
+        env:
+          UCODE_TAG: ${{ steps.preflight.outputs.ucode_tag }}
+          SOF_TAG: ${{ steps.preflight.outputs.sof_tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/build-firmware.sh build dist-fw
+          {
+            echo "## Firmware bundle"
+            echo '```'
+            cat dist-fw/MANIFEST
+            echo '```'
+            echo '```'
+            cat dist-fw/firmware-versions.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload bundle as workflow artifact
+        if: steps.preflight.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: nuc16pro-firmware-run${{ github.run_number }}
+          path: dist-fw/
+          retention-days: 14
+          compression-level: 0
+
+      - name: Create GitHub Release
+        id: release
+        if: steps.preflight.outputs.build == 'true' && steps.preflight.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          source dist-fw/MANIFEST
+          TAG="fw-$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+          TITLE="Firmware • ASUS NUC 16 Pro • $(date -u +%Y-%m-%d)"
+
+          {
+            echo "## Firmware for the ASUS NUC 16 Pro"
+            echo
+            echo "The upstream firmware this box loads, newer than what Ubuntu packages. \`nuc16pro-kernel-updater.sh\` installs the newest fw- release into \`/lib/firmware/updates/\`, which the kernel searches first and no package writes to. CPU microcode goes to \`/lib/firmware/intel-ucode/\`, only when newer than what is there, and is early-loaded from the initramfs. Everything takes effect at the next boot."
+            echo
+            echo "### Sources"
+            echo
+            echo "- linux-firmware: [\`${LINUX_FIRMWARE_COMMIT:0:12}\`](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/commit/?id=${LINUX_FIRMWARE_COMMIT}) (${LINUX_FIRMWARE_DATE})"
+            echo "- SOF: [\`${SOF_BIN_TAG}\`](https://github.com/thesofproject/sof-bin/releases/tag/${SOF_BIN_TAG}), every file checked against its published sha256"
+            echo "- Intel microcode: [\`${INTEL_UCODE_TAG}\`](https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/releases/tag/${INTEL_UCODE_TAG})"
+            echo "- wireless-regdb: [\`${WIRELESS_REGDB_COMMIT:0:12}\`](https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git/commit/?id=${WIRELESS_REGDB_COMMIT})"
+            echo
+            echo "${FILE_COUNT} files, selected by [\`firmware/nuc16pro-firmware.list\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/firmware/nuc16pro-firmware.list)."
+            echo
+            echo "### Versions"
+            echo
+            echo '```'
+            cat dist-fw/firmware-versions.txt
+            echo '```'
+            echo
+            echo "### Check on the box after a reboot"
+            echo
+            echo '```bash'
+            echo "journalctl -k -b | grep -E 'loaded firmware version|Using (GuC|HuC|GSC) firmware|DMC firmware|microcode: Current|PXP'"
+            echo '```'
+            echo
+            echo "### SHA-256"
+            echo
+            echo '```'
+            cat dist-fw/SHA256SUMS
+            echo '```'
+            echo
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > /tmp/fw-notes.md
+
+          gh release create "$TAG" \
+            dist-fw/nuc16pro-firmware.tar.zst dist-fw/firmware-files.txt dist-fw/firmware-versions.txt \
+            dist-fw/MANIFEST dist-fw/SHA256SUMS \
+            --title "$TITLE" --notes-file /tmp/fw-notes.md
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Released ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance
+        if: steps.release.outputs.tag != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: |
+            dist-fw/nuc16pro-firmware.tar.zst
+            dist-fw/firmware-files.txt

@@ -4,6 +4,7 @@
 [![scx build](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/build-scx-schedulers.yml/badge.svg)](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/build-scx-schedulers.yml)
 [![version drift](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/version-drift-check.yml/badge.svg)](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/version-drift-check.yml)
 [![updater in sync](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/check-kernel-updater-sync.yml/badge.svg)](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/check-kernel-updater-sync.yml)
+[![firmware build](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/build-firmware.yml/badge.svg)](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/actions/workflows/build-firmware.yml)
 
 [![latest release](https://img.shields.io/github/v/release/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel?sort=date&label=latest%20build&color=blue)](https://github.com/AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/releases/latest)
 [![upstream cachyos](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FCachyOS%2Flinux-cachyos%2Fmaster%2Flinux-cachyos-server%2FPKGBUILD&search=_major%3D%28%5B0-9.%5D%2B%29%5B%5Cs%5CS%5D*%3F_minor%3D%28%5B0-9%5D%2B%29&replace=%241.%242&label=upstream%20cachyos&color=green)](https://github.com/CachyOS/linux-cachyos/blob/master/linux-cachyos-server/PKGBUILD)
@@ -256,6 +257,10 @@ that already has an x86-64-v3 release is not skipped.
 
 RC kernels are published as pre-releases.
 
+The repo publishes three release streams: kernels (`v...`), sched_ext schedulers
+(`scx-v...`) and firmware (`fw-YYYYMMDD.RUN`, see [section 11](#11-firmware)). The updater
+selects each by its own tag prefix.
+
 ### Build provenance
 
 Every published `.deb`, and every scx binary, carries a signed SLSA build-provenance
@@ -279,6 +284,7 @@ gh attestation verify linux-image-*.deb \
 | `build-scx-schedulers.yml` | 03:00 UTC daily, drift dispatch, manual | builds sched-ext/scx schedulers plus `scx_loader`/`scxctl` |
 | `version-drift-check.yml` | every 4 h, after any build, manual | compares released versions to upstream and dispatches the build that clears any drift |
 | `check-kernel-updater-sync.yml` | push/PR touching the updater's sources | regenerates the updater and fails if the committed copy differs |
+| `build-firmware.yml` | 13:00 UTC daily, manual | bundles the newest upstream firmware and microcode this box loads; publishes an `fw-` release only when upstream changed ([section 11](#11-firmware)) |
 | `lint-ci.yml` | every push to master, every PR | actionlint, zizmor (Actions security audit), shellcheck, generated-file check, repo audit |
 
 Every third-party action is pinned to a commit SHA, Dependabot bumps them weekly in one grouped
@@ -390,7 +396,8 @@ On first run and each new release, the installer handles everything without manu
 - Writes `/etc/systemd/system/plymouth-quit-wait.service.d/10-headless-noop.conf` - this headless box has no graphical handoff, so the stock `plymouth --wait` blocks `multi-user.target` forever (infinite timeout) and starves every `After=multi-user.target` unit including the tuning oneshots; the drop-in replaces it with a no-op so the target completes and tuning applies on boot
 - Downloads the 6 schedulers (`scx_flash`, `scx_bpfland`, `scx_p2dq`, `scx_rusty`, `scx_beerland`, `scx_lavd`) plus `scx_loader` + `scxctl` and their systemd/DBus/polkit files from this repo's own `scx-*` GitHub release (built by `build-scx-schedulers.yml`, which also builds `sched-ext/scx-loader`), verifies against `SHA256SUMS`, installs binaries to `/usr/local/bin` and the control plane to the DBus/systemd/polkit dirs
 - Enables `scx_loader` with `scx_flash` in Server mode (or direct service as fallback), plus a drop-in ordering it before `docker.service`; when a new scx release lands it restarts whichever unit owns the scheduler
-- Installs and enables `nuc16pro-healthcheck.timer`: a read-only post-boot (~5 min) and daily health report (kernel, failed units, sched_ext attach state + cgroup_init count, xe/firmware, VA-API, bond, memory, thermal, NVMe SMART, docker health) logged to the journal (`journalctl -u nuc16pro-healthcheck`)
+- Installs the newest `fw-` firmware release into `/lib/firmware/updates/`, and Panther Lake CPU microcode into `/lib/firmware/intel-ucode/` when it is newer than what is there ([section 11](#11-firmware))
+- Installs and enables `nuc16pro-healthcheck.timer`: a read-only post-boot (~5 min) and daily health report (kernel, failed units, sched_ext attach state + cgroup_init count, xe, firmware versions, microcode, BIOS against ASUS's newest, VA-API, bond, memory, thermal, NVMe SMART, docker health) logged to the journal (`journalctl -u nuc16pro-healthcheck`)
 - Updates GRUB cmdline: `threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0` and strips `splash` (headless box: the plymouth splash starves `multi-user.target`, complementing the plymouth-quit-wait drop-in above). `tsc=reliable` skips the clocksource watchdog (TSC is constant/nonstop/known-freq); `nmi_watchdog=0` frees the per-core perf counter the hard-lockup detector holds. `zswap.zpool=z3fold` dropped: z3fold was removed upstream, zswap falls back to the zsmalloc default. `mitigations=auto` kept on (internet-exposed).
 - Removes stale `i915.enable_guc=3` if present from previous config
 - Purges all previous custom `cachyos-nuc16pro` kernels, keeping the release's kernel and the running one. When a release rebuilds the version already running (a forced build, or the first Panther Lake 7.3.6), the new package installs over the old one under the same name, so no older custom kernel remains and the generic Ubuntu kernel is the only fallback
@@ -500,23 +507,7 @@ The `xe` driver binds Panther Lake (`8086:b0a0`) natively with no `force_probe`,
 - **Do not add `intel-gsc` to that apt line.** It is not in the Ubuntu 26.04 repos; apt validates the whole package list up front, so one unavailable name aborts the entire transaction and leaves VA-API broken. The kernel-side GSC firmware (`xe/ptl_gsc_1.bin`) loads regardless and is unrelated to this userspace package.
 - Plex bundles its own iHD driver and VA libraries inside its container, so Plex transcodes even without the host stack. The host packages matter for other host-side or containerized transcoders that use `/dev/dri` plus the host `iHD_drv_video.so`.
 
-**Firmware newer than Ubuntu ships.** Ubuntu's `linux-firmware` (20260319 on this box) stops at Wi-Fi API `c103` and carries Panther Lake GuC 70.58.0 and GSC build 1301. With those the kernel logs `PXP requires PTL GSC build 1396 or newer`, so PXP (protected content) is off, and the Wi-Fi driver falls back from the `c107` it asks for. On 2026-11-30 the box got these files from upstream `linux-firmware` (commit `45a6ea8`, 2026-11-29), each checked against its upstream git object hash:
-
-| file in `/lib/firmware/updates/` | upstream version |
-| --- | --- |
-| `iwlwifi-sc-a0-wh-b0-c106.ucode`, `-c107.ucode` | Wi-Fi API 106 and 107, the newest this kernel accepts |
-| `xe/ptl_guc_70.bin` | GuC 70.83.0 |
-| `xe/ptl_gsc_1.bin` | GSC 105.0.2, build 1397 |
-
-The kernel searches `/lib/firmware/updates/` before `/lib/firmware/`, and the `linux-firmware` package never writes there, so a package upgrade cannot undo it. Neither `xe` nor `iwlwifi` is in the initramfs, so no rebuild is needed; the files load at the next boot. This is a manual step on the box, not something the updater does. To check it after a reboot:
-
-```bash
-journalctl -k -b | grep -E 'loaded firmware version|Using (GuC|GSC) firmware|PXP'
-```
-
-To undo it, delete the four files and reboot. Remove them once Ubuntu's `linux-firmware` reaches these versions, or they will shadow newer packaged ones.
-
-Ordinary VA-API decode, encode and transcode work with either set; HuC (`ptl_huc.bin` 10.3.3, identical upstream) authenticates through GuC in both cases.
+**GPU firmware comes from upstream, not Ubuntu.** With Ubuntu's GSC build 1301 the kernel logs `PXP requires PTL GSC build 1396 or newer` and PXP (protected content) stays off. Since 2026-11-30 the box loads GuC 70.83.0 and GSC build 1397 from upstream, PXP comes up, and the GSC version-query error is gone. How the firmware gets there is in [section 11](#11-firmware). HuC (`ptl_huc.bin` 10.3.3) is identical in both and authenticates through GuC either way; ordinary VA-API decode, encode and transcode work with both.
 
 **Monitoring: use `nvtop`.** `intel_gpu_top` enumerates Panther Lake (`intel_gpu_top -L`) but cannot read live engine telemetry under the `xe` driver yet (`Failed to detect engines... i915 PMU`); it expects the old i915 PMU interface. `nvtop` reads the `xe` telemetry correctly (per-engine load, clocks, VRAM, per-process). No kernel change is warranted for `intel_gpu_top`.
 
@@ -533,7 +524,7 @@ These appear in the log on this board and are harmless to operation. They are AS
 - `ACPI: thermal: [Firmware Bug]: Invalid critical threshold (-274000)` and `intel-hid ...: failed to enable HID power button`.
 - `i801_smbus 0000:00:1f.4: SMBus is busy, can't use it!`: the BIOS keeps the SMBus for itself.
 - `Bluetooth: hci0: Failed to get mac access -62` at probe. The controller comes up powered and Home Assistant's BLE works.
-- `xe ... GSC header readout indicates error: 3` and `HuC: invalid GSC reply for version query`: the GSC firmware rejects a version query, while `huc_info` still reports HuC `RUNNING`. Seen with GSC build 1301; whether build 1397 clears it is checked at the next boot.
+- `xe ... GSC header readout indicates error: 3` and `HuC: invalid GSC reply for version query` appeared with Ubuntu's GSC build 1301 and are gone with upstream build 1397 (first boot with it: 2026-11-30).
 
 One kernel message is not firmware: a single `WARNING: mm/page_alloc.c` from `kswapd0` through `ext4_evict_inode`, seen once under a full out-of-memory event. It is a known upstream issue with no merged fix, and the proposed ext4 patch was rejected because it would trade the warning for a filesystem error ([finding 19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30)).
 
@@ -574,6 +565,64 @@ The short version of the rule those sections establish: **a tuning change stays 
 a number behind it.** Four changes once shipped on mechanism alone; two of them were then
 measured and removed. Rejected candidates are documented rather than dropped, so a future pass
 does not re-propose something already disproven on this hardware.
+
+### 11. Firmware
+
+Ubuntu's firmware packages trail upstream by months on this hardware. Measured on 2026-11-30
+by comparing every firmware file the box loads against upstream, by git object hash: the
+Wi-Fi, Bluetooth, display (DMC), GuC, GSC and NPU blobs all differed, Wi-Fi API `c106` to
+`c109` were missing, SOF audio was `2025.12.2` against upstream `v2026.09.2`, and Ubuntu's
+`intel-microcode` carries no file for Panther Lake at all, so the CPU ran the BIOS's microcode
+`0x119` while Intel had published `0x11d`.
+
+So firmware is built and released here like the kernel and the schedulers:
+
+1. [`build-firmware.yml`](.github/workflows/build-firmware.yml) runs daily at 13:00 UTC. It
+   resolves the newest state of four upstream sources (linux-firmware and wireless-regdb on
+   git.kernel.org, Intel's microcode repository, SOF's `sof-bin` releases) and builds a bundle
+   only when one of them, or the selection, changed.
+2. [`scripts/build-firmware.sh`](scripts/build-firmware.sh) takes exactly the files in
+   [`firmware/nuc16pro-firmware.list`](firmware/nuc16pro-firmware.list): GPU (GuC, HuC, GSC),
+   display DMC, NPU, Wi-Fi and Bluetooth, SOF audio for Panther Lake, the wireless regulatory
+   database and CPU microcode `06-cc-*`. linux-firmware goes through upstream's own
+   `copy-firmware.sh`, so names and links match what a distro package installs. SOF files are
+   checked against the sha256 list `sof-bin` publishes, and the kernel checks the regulatory
+   database's signature against keys built into it. A pattern that matches nothing fails the
+   build, so a renamed upstream file is noticed rather than silently dropped.
+3. The result is an `fw-YYYYMMDD.RUN` release: `nuc16pro-firmware.tar.zst`, the file list,
+   the versions upstream states for each file, a `MANIFEST` of the exact source commits and
+   tags, `SHA256SUMS`, and a signed provenance attestation.
+4. The updater installs the newest `fw-` release each night. Firmware goes to
+   `/lib/firmware/updates/`, which the kernel searches before `/lib/firmware/` and no package
+   writes to. Microcode goes to `/lib/firmware/intel-ucode/`, where Ubuntu's initramfs hook
+   picks it up, and only when its revision is newer than the file already there. The bundle is
+   checksum-verified, and rejected if any path or link would land outside those two places.
+   Files a later bundle drops are removed. A microcode change triggers an initramfs rebuild.
+   Everything loads at the next boot; nothing is reloaded live. `NUC16PRO_FIRMWARE=0` turns
+   the step off.
+5. The health check reports the installed `fw-` tag, the firmware versions the drivers logged
+   at boot, the running microcode against the file on disk, and the BIOS against the newest
+   ASUS release for this board.
+
+The workflow will not publish while the newest kernel release still ships an updater from
+before 2026-11-30: those picked "the newest release that is not `scx-`" as the kernel release,
+and would have read an `fw-` release as a kernel with no image.
+
+**What it cannot update.** The BIOS and the Intel ME are flashed by ASUS's own tools, and
+NVMe, USB hub and disk firmware come through LVFS (`fwupdmgr get-updates`, which reported
+nothing newer on 2026-11-30). On that date ASUS published BIOS `GDPTL579.0043` (2026-10-28)
+while the box ran `0041`; the health check flags it until it is flashed. A BIOS flash needs
+someone at the console (F7 at boot, or the BIOS update menu) and is never done remotely.
+
+To check what loaded after a reboot:
+
+```bash
+journalctl -k -b | grep -E 'loaded firmware version|Using (GuC|HuC|GSC) firmware|DMC firmware|microcode: Current|PXP'
+```
+
+To go back to Ubuntu's firmware: set `NUC16PRO_FIRMWARE=0` in the updater unit's environment,
+delete `/lib/firmware/updates/` and any `/lib/firmware/intel-ucode/06-cc-*` the package does not
+own (`dpkg -S` says), run `update-initramfs -u` and reboot.
 
 ## Manual Build
 

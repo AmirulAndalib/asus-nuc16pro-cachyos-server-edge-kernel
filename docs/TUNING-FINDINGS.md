@@ -21,7 +21,7 @@ Back to the [README](../README.md).
 | [16](#16-three-way-benchmark-stock-vs-servermax-vs-ultimate-2026-09-26) | Three-way benchmark: the candidates measured as noise |
 | [17](#17-the-25gbe-bond-carries-no-outbound-traffic-wifi-7-mlo-is-the-real-path-2026-09-26) | The bond carried no outbound traffic (since re-routed, see 18) |
 | [18](#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13) | Deep audit: zswap shrinker, `-O3`, the thermal ceiling, self-update |
-| [19](#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | `-march=pantherlake` trimmed to this SKU; every kernel warning triaged, no source patch justified; the 17 h OOM |
+| [19](#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | `-march=pantherlake` trimmed to this SKU; every kernel warning triaged, no source patch justified; firmware and microcode brought to upstream and automated; the 17 h OOM |
 
 ---
 
@@ -879,8 +879,8 @@ First build after the change: expect 0% ccache hits, since the flags are part of
 | message | verdict |
 | ------- | ------- |
 | `WARNING: mm/page_alloc.c:4839` in `__alloc_pages_slowpath`, kswapd0, through `ext4_evict_inode` / `ovl_destroy_inode` / `prune_dcache_sb` | Known upstream: a `__GFP_NOFAIL` allocation from reclaim context, where kswapd carries `PF_MEMALLOC`. Reported on LKML in 2025 and 2026 with no merged fix; the ext4 patch that skips NOFAIL under `PF_MEMALLOC` was rejected because it turns a warning into a filesystem error. Fired once, under the memory pressure below. Carrying that patch would hide a real failure, so no. |
-| `xe ... GSC header readout indicates error: 3`, `HuC: invalid GSC reply for version query` | No functional loss: `huc_info` on GT1 reads `status: RUNNING`, `ptl_huc.bin` 10.3.3, so HuC is authenticated through GuC. The box ran GuC 70.58.0 and GSC 105.0.2 (build 1301) from Ubuntu's linux-firmware 20260319, and both blobs differ from upstream linux-firmware (45a6ea8, 2026-11-29). The upstream GuC and GSC were installed in `/lib/firmware/updates/` on 2026-11-30, to be judged after the next boot. |
-| `iwlwifi ... iwlwifi-sc-a0-wh-b0-c107.ucode failed with error -2` (c104 to c107) | Not a driver bug: the driver asks for the newest API it supports first. The box loaded `c103` because the Ubuntu package stops there, while upstream ships `c106` and `c107`. Both were installed in `/lib/firmware/updates/` on 2026-11-30, so the card gets the newest firmware this kernel accepts. |
+| `xe ... GSC header readout indicates error: 3`, `HuC: invalid GSC reply for version query` | No functional loss: `huc_info` on GT1 reads `status: RUNNING`, `ptl_huc.bin` 10.3.3, so HuC is authenticated through GuC. The box ran GuC 70.58.0 and GSC 105.0.2 (build 1301) from Ubuntu's linux-firmware 20260319, and both blobs differ from upstream linux-firmware (45a6ea8, 2026-11-29). With upstream GuC 70.83.0 and GSC build 1397 in `/lib/firmware/updates/`, the boot of 2026-11-30 logged neither error. |
+| `iwlwifi ... iwlwifi-sc-a0-wh-b0-c107.ucode failed with error -2` (c104 to c107) | Not a driver bug: the driver asks for the newest API it supports first. The box loaded `c103` because the Ubuntu package stops there, while upstream ships `c106` and `c107`. With both in `/lib/firmware/updates/`, the boot of 2026-11-30 logged `loaded firmware version 107.1b444747.0 sc-a0-wh-b0-c107.ucode`. |
 | `i801_smbus ... SMBus is busy, can't use it!` | The BIOS owns the SMBus. Expected on this board. |
 | `ucsi_acpi ... PPM init failed`, `intel-hid ... failed to enable HID power button`, ACPI `AE_NOT_FOUND` in `\_SB.DPTF` | BIOS / ACPI table defects (BIOS GDPTL579.0041). Fixed by a BIOS update, not by the kernel. |
 | `Bluetooth: hci0: Failed to get mac access -62` | Recovered at probe; hci0 works and Home Assistant BLE uses it. |
@@ -895,9 +895,38 @@ First build after the change: expect 0% ccache hits, since the flags are part of
   save is on (`iw dev wlo1 get power_save`); that is NetworkManager's setting, it was never set
   here, and the README now says so instead of claiming Wi-Fi power save is off.
 - **PXP.** The kernel logs `PXP requires PTL GSC build 1396 or newer`; Ubuntu's package carries
-  build 1301 and upstream carries 1397 (upstream `WHENCE`: release 105.0.2, build 1397). With the upstream
-  GSC in `/lib/firmware/updates/`, PXP should come up at the next boot. The README used to say
-  not to hand-replace the GSC firmware; that advice predated an upstream build new enough.
+  build 1301 and upstream carries 1397 (upstream `WHENCE`: release 105.0.2, build 1397). The
+  boot of 2026-11-30 with the upstream GSC logged no PXP refusal. The README used to say not to
+  hand-replace the GSC firmware; that advice predated an upstream build new enough.
+
+### Firmware, all of it
+
+The four files above were the first pass. A full comparison the same day, every firmware file
+the loaded drivers use against upstream by git object hash, found that only one matched:
+
+| component | Ubuntu (on the box) | upstream |
+| --------- | ------------------- | -------- |
+| Wi-Fi BE211 | API up to `c103`, and `c101`-`c103` themselves differ | `c101`-`c109` |
+| Bluetooth `ibt-00a0-01a1` | differs | newer |
+| Display DMC `xe3lpd_dmc.bin` | v2.33, differs; `xe3lpd_3002_dmc.bin` absent | both present |
+| NPU `vpu_50xx_v1.bin` | differs | newer |
+| GuC / GSC | 70.58.0 / build 1301 | 70.83.0 / build 1397 |
+| SOF audio | `firmware-sof-signed` 2025.12.2 | `sof-bin` v2026.09.2 |
+| wireless-regdb | 2026.05.30 | 2026-11-24 |
+| CPU microcode `06-cc-02` | none in `intel-microcode` 3.20260210; CPU runs the BIOS copy `0x119` | `0x11d` (microcode-20261110) |
+
+`fwupdmgr get-updates` reported nothing newer for the 19 devices LVFS knows (NVMe, ME, USB
+hub, disk). ASUS publishes BIOS `0043` (2026-10-28) against the box's `0041`; that one needs a
+flash at the console.
+
+A hand-placed overlay goes stale the day upstream moves, so this is now a pipeline:
+`build-firmware.yml` builds the selection in `firmware/nuc16pro-firmware.list` from upstream
+daily and publishes `fw-` releases when anything changed, and the updater installs the newest.
+README section 11 has the details. One rollout constraint shaped it: updaters from before this
+change select their kernel release as "newest release not starting with `scx-`", so an `fw-`
+release would have broken every box still running one. The updater now selects by the `v`
+prefix, and the firmware workflow refuses to publish until the newest kernel release carries
+that updater.
 
 ### The 17 h OOM
 

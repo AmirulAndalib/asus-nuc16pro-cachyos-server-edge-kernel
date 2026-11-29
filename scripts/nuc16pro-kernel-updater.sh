@@ -46,6 +46,8 @@ boot_inputs_fingerprint() {
     cat /etc/default/grub /etc/crypttab /etc/initramfs-tools/modules \
         /etc/modprobe.d/xe-nuc16pro.conf /etc/modprobe.d/nuc16pro-wifi.conf 2>/dev/null || true
     find /boot -maxdepth 1 -name 'vmlinuz-*' | sort
+    # CPU microcode is early-loaded from the initramfs, so a new microcode file needs a rebuild
+    find /usr/lib/firmware/intel-ucode -maxdepth 1 -type f -printf '%f %s %T@\n' 2>/dev/null | sort
   } | sha256sum | cut -d' ' -f1
 }
 
@@ -110,7 +112,7 @@ uname -a
 
 msg "ensuring tools"
 apt-get update -qq
-apt-get install -y curl jq ca-certificates ethtool lm-sensors
+apt-get install -y curl jq ca-certificates ethtool lm-sensors zstd iucode-tool
 
 msg "ensuring media (VA-API) + diagnostic userspace"
 # The kernel alone does not provide VA-API: hardware transcode needs the Intel iHD userspace
@@ -130,15 +132,14 @@ apt-get install -y \
 
 msg "fetching latest release"
 # Use list endpoint, not /releases/latest, so RC prereleases are included.
-# Exclude the scx-* stream: this repo publishes both kernel and scx-scheduler
-# releases, so a plain .[0] grabs whichever published most recently. A fresh
-# scx-* release would then be misread as the kernel release (no linux-image
-# asset -> hard fail until the next kernel release lands, possibly weeks out).
-# Mirrors the scx fetch filter in install_scx_from_release.
-# per_page=100: the default page is 30 releases, and the two streams publish at very different
-# rates, so the slower one can fall off a short first page and read as "no release found".
-fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" | \
-  jq '[.[] | select(.tag_name | startswith("scx-") | not)] | .[0]' > "$WORK_DIR/latest-release.json"
+# This repo publishes three streams: kernels (v*), schedulers (scx-*) and firmware (fw-*). A
+# plain .[0] grabs whichever published last, and anything that is not a kernel then reads as a
+# kernel release with no linux-image asset, a hard failure every day until the next kernel
+# lands. So select kernel tags by their own prefix rather than by excluding the others.
+# per_page=100: the default page is 30 releases, and the streams publish at very different
+# rates, so the slowest one can fall off a short first page and read as "no release found".
+fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" > "$WORK_DIR/releases.json"
+jq '[.[] | select(.tag_name | startswith("v"))] | .[0]' "$WORK_DIR/releases.json" > "$WORK_DIR/latest-release.json"
 
 TAG="$(jq -r '.tag_name' "$WORK_DIR/latest-release.json")"
 
@@ -984,6 +985,102 @@ if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
   fi
 fi
 
+msg "installing firmware"
+# Ubuntu's firmware packages trail upstream by months on this hardware. build-firmware.yml
+# publishes the upstream firmware this box loads as fw-* releases; this installs the newest.
+# Everything but microcode goes to /lib/firmware/updates/, which the kernel searches before
+# /lib/firmware/ and which no package writes to, so a package upgrade cannot undo it. Microcode
+# goes to /lib/firmware/intel-ucode/, where the initramfs hook looks, and only when it is newer
+# than what is there. Changes load at the next boot; nothing is reloaded live.
+# NUC16PRO_FIRMWARE=0 turns this off.
+FW_TAG_FILE="$STATE_DIR/firmware-release-tag"
+FW_FILES_STATE="$STATE_DIR/firmware-files.txt"
+
+ucode_rev() { iucode_tool -l "$1" 2>/dev/null | sed -n 's/.*rev \(0x[0-9a-f]*\).*/\1/p' | head -1; }
+
+install_firmware_from_release() {
+  local dir="$WORK_DIR/firmware" fw_json="$WORK_DIR/latest-firmware.json" fw_tag name url
+  local rel src dst new_rev old_rev changed=0 removed=0
+
+  [ "${NUC16PRO_FIRMWARE:-1}" = 1 ] || { echo "firmware: disabled by NUC16PRO_FIRMWARE=0"; return 0; }
+  jq '[.[] | select(.tag_name | startswith("fw-"))] | .[0]' "$WORK_DIR/releases.json" > "$fw_json"
+  fw_tag="$(jq -r '.tag_name // empty' "$fw_json")"
+  [ -n "$fw_tag" ] || { echo "firmware: no fw- release published yet"; return 0; }
+  if [ -f "$FW_TAG_FILE" ] && [ "$(cat "$FW_TAG_FILE")" = "$fw_tag" ]; then
+    echo "firmware: $fw_tag already installed"
+    return 0
+  fi
+
+  rm -rf "$dir"
+  mkdir -p "$dir/root"
+  for name in nuc16pro-firmware.tar.zst firmware-files.txt firmware-versions.txt MANIFEST SHA256SUMS; do
+    url="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .browser_download_url' "$fw_json")"
+    [ -n "$url" ] || { echo "warn: firmware: $fw_tag has no $name"; return 1; }
+    fetch -o "$dir/$name" "$url" || return 1
+  done
+  (cd "$dir" && sha256sum --strict -c SHA256SUMS) || { echo "warn: firmware: checksum mismatch in $fw_tag"; return 1; }
+
+  # Accept only the two destinations this step owns, and no path that climbs out of them.
+  if zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -tf - |
+       grep -vE '^lib/(firmware/((updates|intel-ucode)(/.*)?)?/?)?$' | grep -q .; then
+    echo "warn: firmware: $fw_tag contains paths outside lib/firmware/updates and intel-ucode"
+    return 1
+  fi
+  if zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -tf - | grep -qE '(^|/)\.\.(/|$)'; then
+    echo "warn: firmware: $fw_tag contains a .. path"
+    return 1
+  fi
+  zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -xf - -C "$dir/root" --no-same-owner || return 1
+  while IFS= read -r -d '' src; do
+    case "$(realpath -m "$src")" in
+      "$dir/root/lib/firmware/updates/"*) ;;
+      *) echo "warn: firmware: link $src points outside the bundle"; return 1 ;;
+    esac
+  done < <(find "$dir/root" -type l -print0)
+
+  while IFS= read -r rel; do
+    src="$dir/root/$rel"
+    dst="/$rel"
+    case "$rel" in
+      lib/firmware/intel-ucode/*)
+        new_rev="$(ucode_rev "$src")"
+        [ -n "$new_rev" ] || { echo "warn: firmware: cannot read the revision of ${rel##*/}, skipped"; continue; }
+        old_rev="$( [ -f "$dst" ] && ucode_rev "$dst" || true)"
+        if [ -n "$old_rev" ] && [ $((new_rev)) -le $((old_rev)) ]; then
+          continue
+        fi
+        echo "  microcode ${rel##*/}: ${old_rev:-none} -> $new_rev"
+        ;;
+      *)
+        if [ -L "$src" ] && [ -L "$dst" ] && [ "$(readlink "$src")" = "$(readlink "$dst")" ]; then continue; fi
+        if [ -f "$src" ] && [ ! -L "$src" ] && [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst"; then continue; fi
+        ;;
+    esac
+    install -d -m 0755 "$(dirname "$dst")" || return 1
+    cp -a "$src" "$dst.nuc16pro-new" || return 1
+    mv -fT "$dst.nuc16pro-new" "$dst" || return 1
+    changed=$((changed + 1))
+  done < "$dir/firmware-files.txt"
+
+  # Remove what an earlier bundle installed and this one no longer carries. Microcode is never
+  # removed here: once Ubuntu ships a file for this CPU, the package owns it.
+  if [ -f "$FW_FILES_STATE" ]; then
+    while IFS= read -r rel; do
+      case "$rel" in lib/firmware/updates/*) ;; *) continue ;; esac
+      grep -qxF "$rel" "$dir/firmware-files.txt" && continue
+      rm -f "/$rel"
+      removed=$((removed + 1))
+    done < "$FW_FILES_STATE"
+  fi
+  rm -f /lib/firmware/updates/README.nuc16pro
+
+  cp "$dir/firmware-files.txt" "$FW_FILES_STATE"
+  echo "$fw_tag" > "$FW_TAG_FILE"
+  grep -E '^(LINUX_FIRMWARE_COMMIT|INTEL_UCODE_TAG|SOF_BIN_TAG|WIRELESS_REGDB_COMMIT)=' "$dir/MANIFEST" | sed 's/^/  /'
+  echo "firmware: $fw_tag installed, $changed file(s) changed, $removed removed; loads at the next boot"
+}
+install_firmware_from_release || echo "warn: firmware step did not complete, the files already in place stay"
+
 msg "installing post-boot health-check"
 # Read-only status report (kernel, failed units, scx attach + cgroup_init count, xe/firmware,
 # VA-API, bond, memory, thermal, NVMe SMART, docker health) run ~5 min post-boot and daily by a
@@ -1056,7 +1153,43 @@ sec gpu-xe
 fw=$(journalctl -b -k 2>/dev/null | grep -oE 'GSC firmware from [^ ]+ version [0-9.]+' | tail -1)
 [ -n "$fw" ] && note "$fw"
 if journalctl -b -k 2>/dev/null | grep -q 'PXP requires PTL GSC build'; then
-  note "PXP: unavailable (shipped GSC firmware below kernel's PXP minimum; VA-API transcode unaffected)"
+  note "PXP: unavailable (loaded GSC firmware below the kernel's PXP minimum; VA-API transcode unaffected)"
+fi
+
+sec firmware
+# The fw-* release the updater installed, and what the drivers actually loaded from it this boot.
+fwtag=$(cat /var/lib/nuc16pro-kernel-updater/firmware-release-tag 2>/dev/null || echo "none")
+note "firmware release installed: $fwtag ($(find /lib/firmware/updates \( -type f -o -type l \) 2>/dev/null | wc -l) files in /lib/firmware/updates)"
+journalctl -b -k 2>/dev/null | grep -oE 'loaded firmware version [^ ]+ [^ ]+|Using (GuC|HuC|GSC) firmware from [^ ]+ version [0-9.]+|Finished loading DMC firmware [^ ]+ \([^)]*\)' |
+  sort -u | sed 's/^/  /'
+# Microcode the CPU runs against the newest file on disk for its signature. A newer file that
+# is not running yet means the initramfs or a reboot is still pending.
+ucur=$(sed -n 's/^microcode[[:space:]]*: //p' /proc/cpuinfo 2>/dev/null | head -1)
+ufile="/lib/firmware/intel-ucode/$(awk -F: '/^cpu family/{f=$2} /^model[[:space:]]*:/{m=$2} /^stepping/{s=$2; exit} END{printf "%02x-%02x-%02x", f, m, s}' /proc/cpuinfo)"
+urev=""
+[ -f "$ufile" ] && command -v iucode_tool >/dev/null 2>&1 &&
+  urev=$(iucode_tool -l "$ufile" 2>/dev/null | sed -n 's/.*rev \(0x[0-9a-f]*\).*/\1/p' | head -1)
+if [ -z "$urev" ]; then
+  note "microcode: running ${ucur:-?}, no OS-supplied file for this CPU (${ufile##*/}), so the BIOS copy is in use"
+elif [ $((urev)) -gt $((ucur)) ]; then
+  flag "microcode: running $ucur, $urev is on disk (${ufile##*/}) and loads after an initramfs rebuild and reboot"
+else
+  note "microcode: running $ucur, file on disk $urev"
+fi
+# BIOS against ASUS's newest for this board. Reported, never flashed: a BIOS update needs
+# someone at the box. Read-only HTTPS query, bounded to 15 s; skipped quietly when offline.
+board=$(cat /sys/class/dmi/id/board_name 2>/dev/null)
+bios=$(cat /sys/class/dmi/id/bios_version 2>/dev/null)
+if [ -n "$board" ] && command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  latest=$(curl -fsS --max-time 15 "https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=us&model=${board}&pdhashedid=&cpu=" 2>/dev/null |
+    jq -r '[.Result.Obj[]? | select(.Name == "BIOS") | .Files[]? | .Version] | first // empty' 2>/dev/null)
+  if [ -z "$latest" ]; then
+    note "bios: $bios (could not read ASUS's newest for $board)"
+  elif printf '%s' "$bios" | grep -q "\.0*${latest#0}\."; then
+    note "bios: $bios (newest ASUS release for $board)"
+  else
+    flag "bios: $bios, ASUS publishes $latest for $board (flash it at the console, F7 or the BIOS update menu)"
+  fi
 fi
 
 sec va-api

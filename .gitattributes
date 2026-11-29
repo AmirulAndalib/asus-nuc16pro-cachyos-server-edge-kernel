@@ -13,3 +13,4 @@
 *.timer   text eol=lf
 Dockerfile* text eol=lf
 *.in    text eol=lf
+*.list  text eol=lf
