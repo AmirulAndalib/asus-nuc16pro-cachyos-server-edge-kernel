@@ -205,9 +205,9 @@ jobs:
           # Pick by VERSION, not by list order: several releases can share a createdAt
           # timestamp (a batch publish), and ordering between ties is not guaranteed, so
           # trusting row order can report drift that does not exist.
-          # The tag pattern tolerates both the current
-          # vX.Y.Z-cachyos-servermax-nuc16pro-x86_64v3-... form and the older tags that
-          # omit the nuc16pro- segment, so previously published releases still resolve.
+          # The pattern reads only the leading version, so it matches the current
+          # vX.Y.Z-cachyos-servermax-nuc16pro-pantherlake-... form, the older x86_64v3 tags
+          # and the ones that omit the nuc16pro- segment.
           # RC tags (vX.Y.rcN-...) are intentionally NOT matched: linux-cachyos-server
           # always carries a stable pkgver, so comparing it to an RC build is meaningless.
           # If only RC releases existed the kernel version resolves empty and the check

@@ -314,6 +314,9 @@ MODPROBE
 # Intel Wi-Fi 7 BE211: disable power save for max throughput on AC
 install -Dm644 /dev/stdin /etc/modprobe.d/nuc16pro-wifi.conf <<'MODPROBE_WIFI'
 options iwlwifi power_save=0
+# The BE211 runs under the iwlmld op mode on 7.x kernels; iwlmvm is not loaded for it, so its
+# power_scheme option alone never applied. Both are kept for older kernels that bind iwlmvm.
+options iwlmld power_scheme=1
 options iwlmvm power_scheme=1
 MODPROBE_WIFI
 

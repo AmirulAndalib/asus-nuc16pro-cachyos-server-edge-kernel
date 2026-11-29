@@ -17,7 +17,7 @@
 # SCOPE LIMIT, STATED HONESTLY
 #   All three profiles run on the SAME running kernel. This harness measures the
 #   RUNTIME TUNING layer only. It cannot A/B the kernel build itself (ThinLTO,
-#   x86-64-v3, HZ=100, preempt=lazy, ADIOS being compiled in), because that needs
+#   the Panther Lake code generation, -O3, HZ=100, the ADIOS module), because that needs
 #   a reboot into a different kernel image. Do not read "stock" here as "stock
 #   Ubuntu kernel"; read it as "this kernel with the tuning removed".
 #

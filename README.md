@@ -56,7 +56,7 @@ Tracks `linux-cachyos-server`, CachyOS stable server variant with server-optimiz
 | iGPU           | Intel Xe3 LP (`xe` driver, device 0xB0A0, 4 Xe3-cores, 2.45 GHz)                                                               |
 | NPU            | Intel NPU 50 TOPS (`intel_vpu` / IVPU driver, 5th Gen, vpu_50xx firmware)                                                      |
 | Ethernet       | Dual Intel I226-V 2.5GbE (`igc` driver)                                                                                        |
-| WiFi           | Intel Wi-Fi 7 BE211 (`iwlwifi` + `iwlmvm`, 320 MHz, MLO, BT 6.0)                                                             |
+| WiFi           | Intel Wi-Fi 7 BE211 (`iwlwifi` + `iwlmld` op mode, 320 MHz, MLO, BT 6.0)                                                      |
 | Storage        | 2x NVMe; measured link: Crucial P310 Gen4 x4, Micron 2200 Gen3 x4 ([audit](docs/TUNING-FINDINGS.md#11-hardware-ceiling-audit))    |
 | Memory         | DDR5 CSO-DIMM; fitted 2x16GB DDR5-4800 at 4800 MT/s, dual controller ([audit](docs/TUNING-FINDINGS.md#11-hardware-ceiling-audit)) |
 | Connectivity   | Thunderbolt 4 / USB4 x2, USB 3.2 Gen 2x2 (20 Gbps)                                                                               |
@@ -130,7 +130,7 @@ established by measurement; the number behind them is in
 | Reverse path filter | `rp_filter=2` loose, required for asymmetric paths across bond0 + wlo1      |
 | igc ring buffers    | rx=4096 tx=4096 on both I226-V 2.5GbE ports                                   |
 | Network offload     | TLS kernel offload, XDP sockets                                               |
-| WiFi power save     | Disabled (`iwlwifi power_save=0`, `iwlmvm power_scheme=1`)                |
+| WiFi power save     | Device level off (`iwlwifi power_save=0`, `iwlmld power_scheme=1`; the `iwlmld` line was added 2026-11-30, before that only the unused `iwlmvm` one existed). 802.11 power save stays at NetworkManager's default, which is on (`iw dev wlo1 get power_save`); WiFi is the fallback path |
 
 ### Graphics and media
 
@@ -151,7 +151,7 @@ established by measurement; the number behind them is in
 | energy_perf_bias | 0 (no microarchitecture power-saving bias on any core)                                        |
 | Uncore frequency | `intel_uncore_freq_control` built as a module for ring/fabric visibility                    |
 | RCU lazy         | Disabled (AC-only, no power-saving bias)                                                      |
-| IRQ affinity     | `threadirqs`: spread IRQs across P/E/LP-E cores                                             |
+| Threaded IRQs    | `threadirqs`: device interrupt handlers run as schedulable kernel threads, so a busy NIC or NVMe handler cannot hold a core in hard-IRQ context |
 | irqbalance       | Not installed: no P/E/LP-E awareness ([rejected](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
 | USB autosuspend  | Disabled (`usbcore.autosuspend=-1`): full power on all ports                                |
 | PCIe             | ASPM performance mode + PTM                                                                   |
@@ -239,7 +239,7 @@ After building, each workflow checks the kernel. On failure the build stops and 
 - `linux-headers-*.deb`: headers for DKMS / out-of-tree modules
 - `linux-libc-dev_*.deb`: userspace kernel headers
 - `SHA256SUMS`: SHA-256 checksums for all packages
-- `BUILD_MANIFEST`: compiler version, CachyOS commit, build timestamp, config metadata (the optimisation level is read back from the built `.config`, not assumed)
+- `BUILD_MANIFEST`: compiler version, CachyOS commit, build timestamp, config metadata. The optimisation level is read back from the built `.config` and the CPU target from a compiled object's command line (`CPU_TARGET`), not assumed. `/proc/config.gz` on the box still says `X86_64_VERSION=3` by design, so check the manifest for the CPU target
 - `nuc16pro-kernel-updater.sh` + `.sha256`: the updater as it was on master at build time, which installed copies use to refresh themselves (see [self-update](#3-what-the-installer-does-automatically))
 
 The kernel source tarball is verified against the checksum recorded in the CachyOS PKGBUILD before it is unpacked, and the build stops if they differ or no checksum is published.
@@ -379,7 +379,7 @@ On first run and each new release, the installer handles everything without manu
 - Installs the Intel VA-API media userspace (`intel-media-va-driver-non-free`, `libigdgmm12`, `libmfx-gen1.2`, `libvpl-tools`, `vainfo`) plus `smartmontools` + `nvme-cli` in a separate non-fatal apt step; deliberately excludes `intel-gsc` (absent from the Ubuntu 26.04 repos, and bundling it would abort the whole transaction)
 - Where `gnome-remote-desktop` is present, writes `/etc/systemd/system/gnome-remote-desktop.service.d/10-software-vulkan.conf` plus matching `/etc/environment` lines (`VK_DRIVER_FILES`/`VK_ICD_FILENAMES` -> lavapipe) and adds `mesa-vulkan-drivers`: the RDP `--handover` session daemon SIGSEGVs inside the Intel Mesa Vulkan driver on Xe3 (black screen then client drop), so its Vulkan is pinned to the software rasteriser. VA-API hardware transcode is unaffected (separate iHD driver)
 - Writes `/etc/modprobe.d/xe-nuc16pro.conf` (comment-only; `xe` driver needs no options for Panther Lake iGPU)
-- Writes `/etc/modprobe.d/nuc16pro-wifi.conf` (`iwlwifi power_save=0`, `iwlmvm power_scheme=1`)
+- Writes `/etc/modprobe.d/nuc16pro-wifi.conf` (`iwlwifi power_save=0`, `power_scheme=1` for both `iwlmld` and `iwlmvm`)
 - Writes `/etc/sysctl.d/99-nuc16pro-servermax.conf` (BBR+FQ, large buffers, inotify, vm tuning, `rp_filter=2` for dual NIC)
 - Writes `/etc/udev/rules.d/60-nuc16pro-ioschedulers.rules` (ADIOS for SSDs/NVMe, BFQ for HDDs) plus `/etc/modules-load.d/nuc16pro-adios.conf` - adios is built `=m` and lacks the `<name>-iosched` autoload alias bfq has, so without force-loading it the udev rule silently no-ops and SSD/NVMe fall back to mq-deadline/none
 - Installs and enables `/etc/systemd/system/nuc16pro-servermax-cpupower.service` (EPP=performance, HWP dynamic boost, and platform_profile=performance on all P/E/LP-E cores; masks `power-profiles-daemon` so it stays the single owner). The cpufreq `scaling_governor` is left at **`powersave` on purpose, this is not a downgrade**: under `intel_pstate` active mode + HWP the governor name is misleading, the hardware auto-scales each core from ~400 MHz idle to full ~4.7 GHz turbo on demand, biased hard toward performance by `EPP=performance` + `hwp_dynamic_boost=1`. A pinned `performance` governor would hold *idle* cores at max P-state too, wasting power budget that, under the 80 W MTP cap, is better handed to the *loaded* cores so they turbo higher. So `powersave`+EPP=performance is the faster config here and still ramps to max exactly when needed.
@@ -393,10 +393,10 @@ On first run and each new release, the installer handles everything without manu
 - Installs and enables `nuc16pro-healthcheck.timer`: a read-only post-boot (~5 min) and daily health report (kernel, failed units, sched_ext attach state + cgroup_init count, xe/firmware, VA-API, bond, memory, thermal, NVMe SMART, docker health) logged to the journal (`journalctl -u nuc16pro-healthcheck`)
 - Updates GRUB cmdline: `threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0` and strips `splash` (headless box: the plymouth splash starves `multi-user.target`, complementing the plymouth-quit-wait drop-in above). `tsc=reliable` skips the clocksource watchdog (TSC is constant/nonstop/known-freq); `nmi_watchdog=0` frees the per-core perf counter the hard-lockup detector holds. `zswap.zpool=z3fold` dropped: z3fold was removed upstream, zswap falls back to the zsmalloc default. `mitigations=auto` kept on (internet-exposed).
 - Removes stale `i915.enable_guc=3` if present from previous config
-- Purges all previous custom `cachyos-nuc16pro` kernels, keeping only the newest installed + the currently running kernel (panic fallback)
+- Purges all previous custom `cachyos-nuc16pro` kernels, keeping the release's kernel and the running one. When a release rebuilds the version already running (a forced build, or the first Panther Lake 7.3.6), the new package installs over the old one under the same name, so no older custom kernel remains and the generic Ubuntu kernel is the only fallback
 - Adds `lz4` and `asus_wmi` to initramfs modules
 - Runs `update-initramfs` + `update-grub` when a kernel was installed or one of their inputs changed (`/etc/default/grub`, `crypttab`, the initramfs module list, the modprobe files above, the set of installed kernels). A daily run that changes nothing leaves both alone; before 2026-11-13 it rebuilt every initramfs every night, about a minute of CPU and a 1.0-1.4GB memory peak. `NUC16PRO_FORCE_REGEN=1` forces a rebuild
-- Sets the new kernel as GRUB default (hidden menu, Shift to show)
+- Sets the new kernel as GRUB default (hidden menu; Esc on UEFI or Shift on BIOS shows it)
 - Keeps the newest 60 run logs and 30 grub backups
 - Reboots, only when a new kernel was installed
 
@@ -500,13 +500,23 @@ The `xe` driver binds Panther Lake (`8086:b0a0`) natively with no `force_probe`,
 - **Do not add `intel-gsc` to that apt line.** It is not in the Ubuntu 26.04 repos; apt validates the whole package list up front, so one unavailable name aborts the entire transaction and leaves VA-API broken. The kernel-side GSC firmware (`xe/ptl_gsc_1.bin`) loads regardless and is unrelated to this userspace package.
 - Plex bundles its own iHD driver and VA libraries inside its container, so Plex transcodes even without the host stack. The host packages matter for other host-side or containerized transcoders that use `/dev/dri` plus the host `iHD_drv_video.so`.
 
-**PXP (protected content) is unavailable, and that is expected.** The kernel refuses PXP because the PTL GSC firmware currently shipped by `linux-firmware` is older than the build the kernel requires. `journalctl -k | grep -i pxp` shows the message and the exact required build:
+**Firmware newer than Ubuntu ships.** Ubuntu's `linux-firmware` (20260319 on this box) stops at Wi-Fi API `c103` and carries Panther Lake GuC 70.58.0 and GSC build 1301. With those the kernel logs `PXP requires PTL GSC build 1396 or newer`, so PXP (protected content) is off, and the Wi-Fi driver falls back from the `c107` it asks for. On 2026-11-30 the box got these files from upstream `linux-firmware` (commit `45a6ea8`, 2026-11-29), each checked against its upstream git object hash:
 
-```
-xe 0000:00:02.0: [drm] PXP requires PTL GSC build <N> or newer
+| file in `/lib/firmware/updates/` | upstream version |
+| --- | --- |
+| `iwlwifi-sc-a0-wh-b0-c106.ucode`, `-c107.ucode` | Wi-Fi API 106 and 107, the newest this kernel accepts |
+| `xe/ptl_guc_70.bin` | GuC 70.83.0 |
+| `xe/ptl_gsc_1.bin` | GSC 105.0.2, build 1397 |
+
+The kernel searches `/lib/firmware/updates/` before `/lib/firmware/`, and the `linux-firmware` package never writes there, so a package upgrade cannot undo it. Neither `xe` nor `iwlwifi` is in the initramfs, so no rebuild is needed; the files load at the next boot. This is a manual step on the box, not something the updater does. To check it after a reboot:
+
+```bash
+journalctl -k -b | grep -E 'loaded firmware version|Using (GuC|GSC) firmware|PXP'
 ```
 
-Ordinary VA-API decode/encode/transcode is unaffected. This is a firmware-version limitation, not a kernel bug: do not hand-replace the GSC firmware; wait for a `linux-firmware` update to ship a new enough PTL GSC build.
+To undo it, delete the four files and reboot. Remove them once Ubuntu's `linux-firmware` reaches these versions, or they will shadow newer packaged ones.
+
+Ordinary VA-API decode, encode and transcode work with either set; HuC (`ptl_huc.bin` 10.3.3, identical upstream) authenticates through GuC in both cases.
 
 **Monitoring: use `nvtop`.** `intel_gpu_top` enumerates Panther Lake (`intel_gpu_top -L`) but cannot read live engine telemetry under the `xe` driver yet (`Failed to detect engines... i915 PMU`); it expects the old i915 PMU interface. `nvtop` reads the `xe` telemetry correctly (per-engine load, clocks, VRAM, per-process). No kernel change is warranted for `intel_gpu_top`.
 
@@ -521,6 +531,11 @@ These appear in the log on this board and are harmless to operation. They are AS
 - `ACPI BIOS Error ... Could not resolve symbol [\_SB.PC00.LPCB.HEC.RCFS/RFCS]` and the DPTF/`_FST` fan-state methods that abort from it (repeats roughly every few minutes). CPU temperature monitoring and BIOS/EC fan control keep working.
 - `ucsi_acpi USBC000:00: error -ETIMEDOUT: PPM init failed` (USB-C UCSI). No observed impact on operation; USB-C/TB4 function was not part of this validation.
 - `ACPI: thermal: [Firmware Bug]: Invalid critical threshold (-274000)` and `intel-hid ...: failed to enable HID power button`.
+- `i801_smbus 0000:00:1f.4: SMBus is busy, can't use it!`: the BIOS keeps the SMBus for itself.
+- `Bluetooth: hci0: Failed to get mac access -62` at probe. The controller comes up powered and Home Assistant's BLE works.
+- `xe ... GSC header readout indicates error: 3` and `HuC: invalid GSC reply for version query`: the GSC firmware rejects a version query, while `huc_info` still reports HuC `RUNNING`. Seen with GSC build 1301; whether build 1397 clears it is checked at the next boot.
+
+One kernel message is not firmware: a single `WARNING: mm/page_alloc.c` from `kswapd0` through `ext4_evict_inode`, seen once under a full out-of-memory event. It is a known upstream issue with no merged fix, and the proposed ext4 patch was rejected because it would trade the warning for a filesystem error ([finding 19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30)).
 
 The updater does not suppress these; their cause is understood (firmware) and silencing them would hide real future messages.
 
@@ -538,8 +553,9 @@ so this file stays a reference for the box rather than a lab notebook. It covers
 | [14](docs/TUNING-FINDINGS.md#14-drift-check-corrected-2026-09-13) | Drift check corrected: it was comparing against kernel.org instead of the CachyOS PKGBUILD the build actually consumes                          |
 | [15](docs/TUNING-FINDINGS.md#15-drift-check-now-clears-the-drift-and-the-ci-got-its-own-ci-2026-09-17) | Drift check now dispatches the build that clears the drift, guarded against recursion; workflows hardened and given their own lint/security CI |
 | [16](docs/TUNING-FINDINGS.md#16-three-way-benchmark-stock-vs-servermax-vs-ultimate-2026-09-26) | Three-way benchmark on the live box: the scx server slice and the TCP candidates all measured as NOISE and did not ship; the binding constraint is now measurement noise, not any kernel knob |
-| [17](docs/TUNING-FINDINGS.md#17-the-25gbe-bond-carries-no-outbound-traffic-wifi-7-mlo-is-the-real-path-2026-09-26) | The 2.5GbE bond has no route and carries zero outbound traffic; egress is WiFi 7 MLO, which measures as its equal. Wireless-to-wireless testing understates the radio by over 3x |
+| [17](docs/TUNING-FINDINGS.md#17-the-25gbe-bond-carries-no-outbound-traffic-wifi-7-mlo-is-the-real-path-2026-09-26) | On 2026-09-26 the 2.5GbE bond had no route and egress was WiFi 7 MLO, which measured as its equal (routing was back on the bond by 2026-11-13). Wireless-to-wireless testing understates the radio by over 3x |
 | [18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13) | Deep audit: the zswap shrinker was writing 20GB to disk per 11.6h with the pool nearly empty (now off), the kernel had been built `-O2` instead of CachyOS's `-O3`, sustained CPU power is cooler-limited at 57W, and the updater learned to update itself |
+| [19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | The kernel is compiled for Panther Lake with the exact feature set of this SKU; every kernel warning on the box was triaged and none justified a source patch; the Wi-Fi and GPU firmware were brought up to upstream |
 
 **Measuring a change before shipping it:** `scripts/nuc16pro-bench.sh` is the A/B harness that
 makes that rule satisfiable. It compares three runtime profiles (stock, servermax, and whatever
@@ -584,7 +600,7 @@ journalctl -u scx_loader.service          # or nuc16pro-scx-server.service on th
 
 ## Fallback
 
-`linux-image-generic` is always installed before switching. GRUB shows the new custom kernel, the previously running custom kernel (kept as panic fallback), and the generic Ubuntu kernel. Old custom kernels beyond that pair are purged. GRUB config backup written to `/var/lib/nuc16pro-kernel-updater/backups/` on each install.
+`linux-image-generic` is always installed before switching. After a version change GRUB holds the new custom kernel, the previously running custom kernel and the generic Ubuntu kernel; older custom kernels are purged. A rebuild of the version already running replaces it in place, which leaves only the generic kernel as a fallback. The menu is hidden with a zero timeout (`GRUB_TIMEOUT_STYLE=hidden`, `GRUB_TIMEOUT=0`), so choosing another kernel needs someone at the console pressing Esc (UEFI) or holding Shift (BIOS) during boot. A GRUB config backup is written to `/var/lib/nuc16pro-kernel-updater/backups/` on each install.
 
 ## Archive
 

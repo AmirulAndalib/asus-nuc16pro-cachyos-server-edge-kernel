@@ -886,12 +886,24 @@ First build after the change: expect 0% ccache hits, since the flags are part of
 | `Bluetooth: hci0: Failed to get mac access -62` | Recovered at probe; hci0 works and Home Assistant BLE uses it. |
 | `sched_ext: flash ... watchdog timeout`, `runnable task stall ... on CPU 8` | A symptom of the OOM below, not a scheduler bug. scx_loader relaunched scx_flash within the same second. |
 
+### Two settings that were not doing what the README said
+
+- **Wi-Fi power scheme.** The BE211 binds the `iwlmld` op mode on 7.x kernels (`lsmod`: `iwlmld`
+  loaded, `iwlmvm` absent), but the modprobe file only carried `options iwlmvm power_scheme=1`,
+  so the "active" scheme never applied. `iwlmld` takes the same option (`modinfo -p iwlmld`:
+  `power_scheme: 1-active, 2-balanced`), and it now has its own line. Separately, 802.11 power
+  save is on (`iw dev wlo1 get power_save`); that is NetworkManager's setting, it was never set
+  here, and the README now says so instead of claiming Wi-Fi power save is off.
+- **PXP.** The kernel logs `PXP requires PTL GSC build 1396 or newer`; Ubuntu's package carries
+  build 1301 and upstream carries 1397 (upstream `WHENCE`: release 105.0.2, build 1397). With the upstream
+  GSC in `/lib/firmware/updates/`, PXP should come up at the next boot. The README used to say
+  not to hand-replace the GSC firmware; that advice predated an upstream build new enough.
+
 ### The 17 h OOM
 
 At about 17 h of uptime the box ran out of memory: free swap 216 kB of 32 GB, anonymous memory
 about 22 GB, zswap pool about 6.2 GB. The OOM killer took `wget-at-nss` (the ArchiveTeam
 warrior container), which held 13.8 GB of anonymous RSS. The kswapd warning and the sched_ext
-stall above both came from that event. The fix is a memory limit on that container, which is
-an operator decision. It also bears on the open zswap question in section 18, though it does
+stall above both came from that event. The operator removed the container on 2026-11-30. It also bears on the open zswap question in section 18, though it does
 not settle it: a single process outgrowing RAM plus swap would have caused this with the
 shrinker on or off. Re-judge zswap on an uptime window without a runaway container.
