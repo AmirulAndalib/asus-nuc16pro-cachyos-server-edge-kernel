@@ -126,7 +126,10 @@ if [ "$TAG" != "$LAST_TAG" ] || [ -z "$INSTALLED_VER" ]; then
   # linux-cachyos stays installed beside it as the fallback boot entry.
   pacman -U --noconfirm --needed "${PKGS[@]}"
   echo "$TAG" > "$LAST_TAG_FILE"
-  NEED_REBOOT=1
+  # --needed skips a package that is already at this version (a rerun from the same local
+  # directory), so only a changed version needs the reboot.
+  NEW_VER="$(pacman -Q "$PKGBASE" 2>/dev/null | awk '{print $2}' || true)"
+  if [ "$NEW_VER" != "$INSTALLED_VER" ]; then NEED_REBOOT=1; else NEED_REBOOT=0; fi
 else
   echo "kernel already at $TAG ($INSTALLED_VER)"
   NEED_REBOOT=0
@@ -211,6 +214,19 @@ MODLOAD
 systemctl mask --now power-profiles-daemon.service 2>/dev/null || true
 if [ -f /usr/lib/udev/rules.d/60-ioschedulers.rules ]; then
   ln -sf /dev/null /etc/udev/rules.d/60-ioschedulers.rules
+fi
+
+# cachyos-settings swaps to zram and its 30-zram.rules writes N to zswap's enabled flag as soon
+# as zram0 comes up (seen in the VM test: the kernel loaded zswap from the command line, then it
+# read N). The box's memory tuning is measured on zswap in front of disk swap, never on zram, so
+# keep zswap: an empty /etc/systemd/zram-generator.conf overrides the packaged one and creates no
+# zram device, and the rule is masked by name. Both apply from the next boot; deleting the two
+# files restores CachyOS's default.
+if [ -f /usr/lib/systemd/zram-generator.conf ] && [ ! -s /etc/systemd/zram-generator.conf ]; then
+  install -Dm644 /dev/null /etc/systemd/zram-generator.conf
+fi
+if [ -f /usr/lib/udev/rules.d/30-zram.rules ]; then
+  ln -sf /dev/null /etc/udev/rules.d/30-zram.rules
 fi
 
 install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-servermax-cpupower.service <<'SERVICE'
@@ -644,7 +660,8 @@ echo "==== nuc16pro health $(date -u +%Y-%m-%dT%H:%M:%SZ) ===="
 sec kernel
 note "running: $(uname -r)"
 case "$(uname -r)" in
-  *cachyos*nuc16pro*servermax*) note "custom servermax kernel: yes" ;;
+  # Ubuntu .deb: ...-cachyos-edge-nuc16pro-servermax; CachyOS pacman package: ...-cachyos-nuc16pro
+  *cachyos*nuc16pro*servermax* | *-cachyos-nuc16pro) note "custom servermax kernel: yes" ;;
   *) flag "not running the custom servermax kernel" ;;
 esac
 note "uptime:$(uptime -p 2>/dev/null | sed 's/^up//' || true)"

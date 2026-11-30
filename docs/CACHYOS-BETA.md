@@ -67,6 +67,38 @@ VM test results are recorded below once run. A VM cannot exercise the hardware d
 iwlwifi/iwlmld, igc, the NPU), the power and thermal units against real sysfs, the bond, or the
 BIOS. Those need the real box after the move.
 
-### VM test
+### VM test (2026-11-30)
 
-Not run yet.
+KVM guest on the NUC itself (`-cpu host`, 4 vCPU, 4 GB): the Arch cloud image switched to the
+CachyOS v3 repositories with `cachyos-repo.sh`, then `linux-cachyos` and `cachyos-settings`
+installed, GRUB as the boot loader. Packages from workflow run 46369501149, installed with
+`NUC16PRO_LOCAL_PKGS`.
+
+Passed:
+
+- The build's own checks: `opt=O3 cpu=pantherlake hz=100`, ThinLTO, clang 23.1.5, QEMU boot test.
+- `pacman -U` of the kernel and headers; GRUB rebuilt with our command line and
+  `vmlinuz-linux-cachyos-nuc16pro` as the saved default; `linux-cachyos` kept as a fallback entry.
+- After reboot: running `7.3.6-1-cachyos-nuc16pro`, `/proc/cmdline` carries the full command line,
+  `/proc/config.gz` shows `-O3`, ThinLTO, `HZ=100`, THP always, lazy preemption, sched_ext.
+- `scx_flash` attached through the packaged `scx_loader` in Server mode.
+- The cpupower, power, mm and health-check units active, no failed units, system `running`.
+- THP always with the 16k/32k/64k orders, `fq` and `bbr`, ADIOS module loaded.
+- zswap on with zstd, the shrinker off and a 30% pool, once the fix below was in.
+- A second run changes nothing and asks for no reboot.
+
+Found and fixed during the test:
+
+- `cachyos-settings` swaps to zram, and its `30-zram.rules` turns zswap off when zram0 appears.
+  The box's memory tuning is measured on zswap, never on zram, so the updater now keeps zswap:
+  an empty `/etc/systemd/zram-generator.conf` and a masked `30-zram.rules`. Delete both to go back
+  to CachyOS's default.
+- The health check only recognised the Ubuntu kernel name; it now accepts `*-cachyos-nuc16pro`.
+- A rerun from the same local packages asked for a reboot it did not need.
+
+Expected in a VM and not a fault: no xe driver, render node or VA-API (no Intel GPU), virtio disks
+left on `none` (the I/O rule covers `sd*`, `mmcblk*` and `nvme*`), `kernel.nmi_watchdog` refused,
+and "Model not found in latest microcode list".
+
+Not tested: the limine and systemd-boot command-line paths (`limine-update`, `sdboot-manage gen`
+are assumed from CachyOS's tooling, not run), and everything hardware-specific listed above.

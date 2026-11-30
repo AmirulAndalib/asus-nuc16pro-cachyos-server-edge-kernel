@@ -1108,7 +1108,8 @@ echo "==== nuc16pro health $(date -u +%Y-%m-%dT%H:%M:%SZ) ===="
 sec kernel
 note "running: $(uname -r)"
 case "$(uname -r)" in
-  *cachyos*nuc16pro*servermax*) note "custom servermax kernel: yes" ;;
+  # Ubuntu .deb: ...-cachyos-edge-nuc16pro-servermax; CachyOS pacman package: ...-cachyos-nuc16pro
+  *cachyos*nuc16pro*servermax* | *-cachyos-nuc16pro) note "custom servermax kernel: yes" ;;
   *) flag "not running the custom servermax kernel" ;;
 esac
 note "uptime:$(uptime -p 2>/dev/null | sed 's/^up//' || true)"
