@@ -132,6 +132,18 @@ Found and fixed:
   default by name. The updater now puts `linux-cachyos-nuc16pro` at the front of limine's
   `BOOT_ORDER` and runs `bootctl set-default`.
 
-Not tested in a VM, and left for the box after the move: the GPU (xe, GuC, HuC, GSC, VA-API) and
-the NPU, which would mean taking the iGPU away from the running host; the power and thermal units
-against the real platform sysfs; and the bond itself.
+- **NPU**: passed through. `intel_vpu` loads `vpu_50xx_v1.bin` (Aug 20 2026) from the repo's
+  linux-firmware, HW scheduler, `accel0` present, 2050 MHz max.
+- **GPU**: the iGPU passed through with `x-igd-opregion=on` (gdm, gnome-remote-desktop, Plex and
+  the beszel agent stopped on the host for the test). `xe` initialises with DMC v2.36, HuC 10.3.3
+  and GSC 105.0.2 (build 1397); GuC is 70.72.1 from the repo, older than the 70.83.0 the Ubuntu
+  overlay ships. iHD 26.3.5 VA-API: 4K60 encode at 87.9 fps H.264, 97.1 fps HEVC, 98.5 fps AV1, and
+  a HEVC to H.264 720p transcode (decode, scale, encode) at 434.5 fps. The only error, "GSC proxy
+  component not bound", comes from the MEI device staying on the host; it affects PXP and HDCP.
+
+Handing the iGPU back leaves the host's GSC at `LOAD FAIL` until the next cold boot: its firmware
+loads once per power cycle and the guest had loaded it. HuC stays running and host encoding works,
+so only PXP and HDCP are affected, and a reboot clears it.
+
+Left for the box after the move: the power and thermal units against the real platform sysfs, and
+the bond. The repo's linux-firmware trailing the fw-* overlay (GuC, NPU) is worth a look then too.
