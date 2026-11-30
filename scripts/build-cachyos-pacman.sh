@@ -34,7 +34,7 @@ chmod 0440 /etc/sudoers.d/90-builder
 B="/home/$BUILD_USER/build"
 rm -rf "$B"
 sudo -u "$BUILD_USER" git clone -q --depth=1 "$CACHY_REPO" "$B/linux-cachyos"
-CACHY_COMMIT="$(git -C "$B/linux-cachyos" rev-parse --short HEAD)"
+CACHY_COMMIT="$(sudo -u "$BUILD_USER" git -C "$B/linux-cachyos" rev-parse --short HEAD)"
 P="$B/linux-cachyos/$VARIANT"
 install -o "$BUILD_USER" -m 0644 "$WORK/config/servermax.config" "$P/servermax.config"
 
