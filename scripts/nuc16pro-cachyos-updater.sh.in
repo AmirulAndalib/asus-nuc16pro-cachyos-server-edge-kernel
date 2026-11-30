@@ -1,0 +1,372 @@
+#!/usr/bin/env bash
+# nuc16pro-cachyos-updater.sh - install the NUC 16 Pro ServerMax kernel and tuning on CachyOS.
+#
+# Beta, for the planned move of the box from Ubuntu to CachyOS. It is the CachyOS counterpart of
+# nuc16pro-kernel-updater.sh: the same tuning files (spliced in from modprobe.d/, sysctl.d/,
+# udev/ and systemd/ by scripts/assemble-kernel-updater.sh), but the kernel comes as a pacman
+# package from the arch-v* releases, and firmware, microcode and the sched_ext schedulers come
+# from the CachyOS repositories, which already track upstream.
+#
+# What it does not do on its own: a full system upgrade (pacman -Syu). That stays the owner's
+# call; set NUC16PRO_SYSUPGRADE=1 to run one first. Packages are installed with -S --needed and
+# no -y, so it never does the partial upgrade Arch warns against.
+#
+# Tested in a KVM guest only (see docs/CACHYOS-BETA.md). Run as root.
+set -euo pipefail
+
+OWNER_REPO="${OWNER_REPO:-AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel}"
+PKGBASE="linux-cachyos-nuc16pro"
+STATE_DIR="/var/lib/nuc16pro-kernel-updater"
+LOG_DIR="/var/log/nuc16pro-kernel-updater"
+WORK_DIR="/var/cache/nuc16pro-kernel-updater"
+LOCK_FILE="/run/nuc16pro-kernel-updater.lock"
+
+# Kept identical to the Ubuntu updater's GRUB_CMDLINE_ADD; scripts/repo-audit.sh fails the build
+# if the two drift apart.
+CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0"
+
+[ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
+. /etc/os-release
+case " ${ID:-} ${ID_LIKE:-} " in
+  *" cachyos "*|*" arch "*) ;;
+  *) echo "this is the CachyOS/Arch updater; this system is ${PRETTY_NAME:-unknown}"; exit 1 ;;
+esac
+
+mkdir -p "$STATE_DIR" "$LOG_DIR"
+install -d -m 0700 -o root -g root "$WORK_DIR"
+export LVM_SUPPRESS_FD_WARNINGS=1
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "another instance is already running"
+  exit 0
+fi
+LOG="$LOG_DIR/install-$(date +%Y%m%d-%H%M%S).log"
+exec > >(tee -a "$LOG") 2>&1
+
+msg() { echo ":: $*"; }
+fetch() { curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 --max-time 1800 "$@"; }
+prune_keep_newest() {
+  local dir="$1" keep="$2"
+  [ -d "$dir" ] || return 0
+  find "$dir" -mindepth 1 -maxdepth 1 -printf '%T@ %p\0' | sort -zrn | tail -zn +"$((keep + 1))" |
+    cut -zd' ' -f2- | xargs -0r rm -rf --
+}
+# Install whichever of the named packages the configured repositories offer. One missing name
+# must not abort the rest, the way a single unknown package fails a whole pacman transaction.
+pkg_install() {
+  local want=() p
+  for p in "$@"; do
+    if pacman -Si "$p" >/dev/null 2>&1; then want+=("$p"); else echo "  not in the repos: $p"; fi
+  done
+  [ "${#want[@]}" -eq 0 ] || pacman -S --needed --noconfirm "${want[@]}"
+}
+# Drop every key the new command line sets from an existing one, then append ours, so a rerun
+# never stacks duplicates and an old value is replaced rather than shadowed.
+merge_cmdline() {
+  local cur="$1" p
+  for p in $CMDLINE_ADD; do
+    p="${p%%=*}"
+    cur="$(printf ' %s ' "$cur" | sed -E "s/ ${p//./\\.}(=[^ ]*)? / /g")"
+  done
+  echo "$cur $CMDLINE_ADD" | xargs
+}
+
+msg "nuc16pro CachyOS updater"
+echo "system: ${PRETTY_NAME:-unknown}, running $(uname -r)"
+
+if [ "${NUC16PRO_SYSUPGRADE:-0}" = 1 ]; then
+  msg "full system upgrade (NUC16PRO_SYSUPGRADE=1)"
+  pacman -Syu --noconfirm
+fi
+
+msg "ensuring tools, firmware, microcode and schedulers"
+# linux-firmware, intel-ucode and wireless-regdb from the repos replace the Ubuntu build's
+# firmware overlay: Arch packages them from the upstream tags within days. scx-scheds carries the
+# schedulers; scx_loader and scxctl ship either in it or in scx-tools, depending on the snapshot.
+pkg_install curl jq zstd ethtool lm_sensors smartmontools nvme-cli \
+  linux-firmware intel-ucode wireless-regdb scx-scheds scx-tools
+# Hardware transcode userspace (iHD VA-API, oneVPL) and lavapipe for the RDP workaround below.
+pkg_install intel-media-driver vpl-gpu-rt libva-utils vulkan-swrast \
+  || echo "warn: media packages not installed, continuing"
+
+msg "fetching the latest CachyOS kernel release"
+LAST_TAG_FILE="$STATE_DIR/last-installed-tag"
+LAST_TAG="$(cat "$LAST_TAG_FILE" 2>/dev/null || true)"
+fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" > "$WORK_DIR/releases.json"
+# arch-v* only: the v*, scx-* and fw-* streams in the same repository are the Ubuntu packages.
+jq '[.[] | select(.tag_name | startswith("arch-v"))] | .[0]' "$WORK_DIR/releases.json" > "$WORK_DIR/release.json"
+TAG="$(jq -r '.tag_name // empty' "$WORK_DIR/release.json")"
+[ -n "$TAG" ] || { echo "no arch-v* release in ${OWNER_REPO} yet"; exit 1; }
+[[ "$TAG" =~ ^arch-v[0-9A-Za-z.+_-]+$ ]] || { echo "unexpected tag '$TAG'"; exit 1; }
+echo "latest: $TAG (installed: ${LAST_TAG:-none})"
+
+INSTALLED_VER="$(pacman -Q "$PKGBASE" 2>/dev/null | awk '{print $2}' || true)"
+if [ "$TAG" != "$LAST_TAG" ] || [ -z "$INSTALLED_VER" ]; then
+  rm -rf "$WORK_DIR/pkg" && mkdir -p "$WORK_DIR/pkg"
+  ( cd "$WORK_DIR/pkg"
+    jq -r '.assets[] | select(.name | test("\\.pkg\\.tar\\.zst$|^SHA256SUMS$|^BUILD_MANIFEST$")) | .browser_download_url' \
+      "$WORK_DIR/release.json" | while read -r url; do fetch -O "$url"; done
+    sha256sum --strict -c SHA256SUMS
+  )
+  mapfile -t PKGS < <(find "$WORK_DIR/pkg" -maxdepth 1 -name "${PKGBASE}-*.pkg.tar.zst" ! -name '*-dbg-*' | sort)
+  [ "${#PKGS[@]}" -gt 0 ] || { echo "release $TAG has no ${PKGBASE} packages"; exit 1; }
+  # -U on a package with the same name replaces the previous build; the repository's own
+  # linux-cachyos stays installed beside it as the fallback boot entry.
+  pacman -U --noconfirm --needed "${PKGS[@]}"
+  echo "$TAG" > "$LAST_TAG_FILE"
+  NEED_REBOOT=1
+else
+  echo "kernel already at $TAG ($INSTALLED_VER)"
+  NEED_REBOOT=0
+fi
+
+msg "system tuning"
+BACKUP_DIR="$STATE_DIR/backups/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BACKUP_DIR"
+for f in /etc/default/grub /etc/default/limine /etc/sdboot-manage.conf /etc/kernel/cmdline; do
+  [ -f "$f" ] && cp -a "$f" "$BACKUP_DIR/" || true
+done
+prune_keep_newest "$STATE_DIR/backups" 30
+prune_keep_newest "$LOG_DIR" 60
+
+install -Dm644 /dev/stdin /etc/modprobe.d/xe-nuc16pro.conf <<'MODPROBE'
+@@FILE:modprobe.d/xe-nuc16pro.conf@@
+MODPROBE
+
+install -Dm644 /dev/stdin /etc/modprobe.d/nuc16pro-wifi.conf <<'MODPROBE_WIFI'
+@@FILE:modprobe.d/nuc16pro-wifi.conf@@
+MODPROBE_WIFI
+
+install -Dm644 /dev/stdin /etc/sysctl.d/99-nuc16pro-servermax.conf <<'SYSCTL'
+@@FILE:sysctl.d/99-nuc16pro-servermax.conf@@
+SYSCTL
+
+install -Dm644 /dev/stdin /etc/udev/rules.d/60-nuc16pro-ioschedulers.rules <<'UDEV'
+@@FILE:udev/60-nuc16pro-ioschedulers.rules@@
+UDEV
+
+install -Dm644 /dev/stdin /etc/modules-load.d/nuc16pro-adios.conf <<'MODLOAD'
+@@FILE:modules-load.d/adios.conf@@
+MODLOAD
+
+# CachyOS ships its own udev I/O scheduler rules and, on desktop installs, power-profiles-daemon.
+# Ours must be the single owner of EPP and of the I/O schedulers, as on Ubuntu, so the daemon is
+# masked (systemctl unmask reverses it) and CachyOS's rule is overridden by name. ananicy-cpp is
+# left alone: nothing here has measured it against scx_flash.
+systemctl mask --now power-profiles-daemon.service 2>/dev/null || true
+if [ -f /usr/lib/udev/rules.d/60-ioschedulers.rules ]; then
+  ln -sf /dev/null /etc/udev/rules.d/60-ioschedulers.rules
+fi
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-servermax-cpupower.service <<'SERVICE'
+@@FILE:systemd/nuc16pro-servermax-cpupower.service@@
+SERVICE
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-servermax-power.service <<'POWER_SVC'
+@@FILE:systemd/nuc16pro-servermax-power.service@@
+POWER_SVC
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-servermax-mm.service <<'MM_SVC'
+@@FILE:systemd/nuc16pro-servermax-mm.service@@
+MM_SVC
+
+systemctl daemon-reload
+for u in nuc16pro-servermax-cpupower nuc16pro-servermax-power nuc16pro-servermax-mm; do
+  systemctl enable "$u.service" || true
+  # restart, not just enable: an active RemainAfterExit oneshot does not re-run on its own
+  systemctl restart "$u.service" || true
+done
+
+# dm-crypt workqueue bypass, auto-detected from whatever crypttab holds (see the Ubuntu updater
+# for the reasoning). mkinitcpio reads crypttab at boot through the sd-encrypt hook, so the
+# initramfs is rebuilt when an entry changes.
+if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
+  CRYPTTAB_CHANGED=0
+  cp -n /etc/crypttab /etc/crypttab.nuc16pro-servermax.bak 2>/dev/null || true
+  while read -r CT_NAME _ _ CT_OPTS; do
+    case "$CT_NAME" in ''|\#*) continue ;; esac
+    [ -n "$CT_OPTS" ] || continue
+    case "$CT_OPTS" in *no-read-workqueue*) continue ;; esac
+    sed -i "s|^\([[:space:]]*${CT_NAME}[[:space:]].*\)\$|\1,no-read-workqueue,no-write-workqueue|" /etc/crypttab
+    CRYPTTAB_CHANGED=1
+    echo "dm-crypt: $CT_NAME picks up no_read/no_write_workqueue on next boot"
+  done < /etc/crypttab
+  [ "$CRYPTTAB_CHANGED" = 1 ] && mkinitcpio -P >/dev/null 2>&1 || true
+fi
+
+# Docker log rotation and live-restore, merged into any existing daemon.json, dockerd not restarted.
+if [ -d /etc/docker ] && command -v python3 >/dev/null 2>&1; then
+  cp -n /etc/docker/daemon.json /etc/docker/daemon.json.nuc16pro-servermax.bak 2>/dev/null || true
+  python3 - <<'DOCKER_JSON' || echo "docker: daemon.json untouched (parse failure, left as-is)"
+import json, os, tempfile
+p = "/etc/docker/daemon.json"
+try:
+    old = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+except Exception:
+    raise SystemExit(1)
+if not isinstance(old, dict):
+    raise SystemExit(1)
+new = json.loads(json.dumps(old))
+new.setdefault("log-driver", "json-file")
+opts = new.get("log-opts") if isinstance(new.get("log-opts"), dict) else {}
+opts.update({"max-size": "50m", "max-file": "3", "compress": "true"})
+new["log-opts"] = opts
+new.setdefault("live-restore", True)
+if new != old:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".daemon.json.")
+    with os.fdopen(fd, "w") as f:
+        json.dump(new, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+DOCKER_JSON
+fi
+
+if systemctl cat plymouth-quit-wait.service >/dev/null 2>&1; then
+  install -Dm644 /dev/stdin /etc/systemd/system/plymouth-quit-wait.service.d/10-headless-noop.conf <<'PLY_NOOP'
+@@FILE:systemd/plymouth-quit-wait-headless.conf@@
+PLY_NOOP
+  systemctl daemon-reload
+fi
+
+msg "configuring sched_ext server mode"
+# Same order as on Ubuntu: scx_loader with scx_flash in Server mode first, and the direct unit
+# with the ENOMEM-retrying wrapper (scx_flash, then the bpfland, p2dq, rusty, beerland and lavd
+# fallbacks) when scx_loader is missing or does not start.
+install -Dm755 /dev/stdin /usr/local/sbin/scx-servermax-start.sh <<'SCX_WRAPPER'
+@@FILE:scripts/scx-servermax-start.sh@@
+SCX_WRAPPER
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-scx-server.service <<'SCX_SVC'
+@@FILE:systemd/nuc16pro-scx-server.service@@
+SCX_SVC
+
+systemctl daemon-reload
+if systemctl cat scx_loader.service >/dev/null 2>&1; then
+  install -Dm644 /dev/stdin /etc/systemd/system/scx_loader.service.d/10-nuc16pro-boot-order.conf <<'SCX_ORDER'
+@@FILE:systemd/scx_loader-boot-order.conf@@
+SCX_ORDER
+  install -Dm644 /dev/stdin /etc/scx_loader/config.toml <<'SCX_CFG'
+default_sched = "scx_flash"
+default_mode  = "Server"
+SCX_CFG
+  systemctl daemon-reload
+  systemctl stop nuc16pro-scx-server.service 2>/dev/null || true
+  if systemctl enable --now scx_loader.service && systemctl is-active --quiet scx_loader.service; then
+    systemctl disable nuc16pro-scx-server.service 2>/dev/null || true
+    echo "scx_loader active"
+  else
+    echo "warn: scx_loader.service failed to start; using the direct scx service"
+    systemctl enable --now nuc16pro-scx-server.service || true
+  fi
+else
+  systemctl enable --now nuc16pro-scx-server.service || true
+fi
+
+msg "installing post-boot health-check"
+install -Dm755 /dev/stdin /usr/local/sbin/nuc16pro-healthcheck <<'HEALTHCHECK'
+@@FILE:scripts/nuc16pro-healthcheck.sh@@
+HEALTHCHECK
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-healthcheck.service <<'HC_SVC'
+@@FILE:systemd/nuc16pro-healthcheck.service@@
+HC_SVC
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-healthcheck.timer <<'HC_TIMER'
+@@FILE:systemd/nuc16pro-healthcheck.timer@@
+HC_TIMER
+
+systemctl daemon-reload
+systemctl enable --now nuc16pro-healthcheck.timer || true
+
+msg "RDP software-Vulkan workaround (Panther Lake Xe3)"
+if systemctl cat gnome-remote-desktop.service >/dev/null 2>&1; then
+  # Arch names the lavapipe ICD by architecture (lvp_icd.x86_64.json), Ubuntu does not.
+  LVP_ICD="$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' 2>/dev/null | head -1)"
+  if [ -n "$LVP_ICD" ]; then
+    install -Dm644 /dev/stdin /etc/systemd/system/gnome-remote-desktop.service.d/10-software-vulkan.conf <<GRD_VK
+[Service]
+Environment=VK_DRIVER_FILES=$LVP_ICD
+Environment=VK_ICD_FILENAMES=$LVP_ICD
+GRD_VK
+    for kv in "VK_DRIVER_FILES=$LVP_ICD" "VK_ICD_FILENAMES=$LVP_ICD"; do
+      grep -q "^${kv%%=*}=" /etc/environment 2>/dev/null || echo "$kv" >> /etc/environment
+    done
+    systemctl daemon-reload
+    systemctl try-restart gnome-remote-desktop.service || true
+  else
+    echo "warn: no lavapipe ICD found (install vulkan-swrast); RDP workaround skipped"
+  fi
+else
+  echo "gnome-remote-desktop not present; skipping"
+fi
+
+msg "applying sysctl and udev"
+sysctl --system >/dev/null || true
+udevadm control --reload-rules || true
+udevadm trigger || true
+udevadm settle --timeout=30 || true
+
+msg "kernel command line and boot entry"
+# CachyOS installs one of three bootloaders. Each keeps the command line in its own file; the
+# kernel's mkinitcpio hook has already written /boot/vmlinuz-$PKGBASE and its initramfs.
+if [ -f /etc/default/limine ] && command -v limine-update >/dev/null 2>&1; then
+  # limine-entry-tool: KERNEL_CMDLINE[default] applies to every kernel it generates entries for.
+  CUR="$(sed -n 's/^KERNEL_CMDLINE\[default\]+\{0,1\}="\(.*\)"$/\1/p' /etc/default/limine | tail -1)"
+  NEW="$(merge_cmdline "$CUR")"
+  if grep -q '^KERNEL_CMDLINE\[default\]' /etc/default/limine; then
+    sed -i "s|^KERNEL_CMDLINE\[default\].*|KERNEL_CMDLINE[default]=\"$NEW\"|" /etc/default/limine
+  else
+    echo "KERNEL_CMDLINE[default]=\"$NEW\"" >> /etc/default/limine
+  fi
+  limine-update
+  echo "limine: entries regenerated"
+elif [ -f /etc/sdboot-manage.conf ] && command -v sdboot-manage >/dev/null 2>&1; then
+  CUR="$(sed -n 's/^LINUX_OPTIONS="\(.*\)"$/\1/p' /etc/sdboot-manage.conf | tail -1)"
+  NEW="$(merge_cmdline "$CUR")"
+  if grep -q '^LINUX_OPTIONS=' /etc/sdboot-manage.conf; then
+    sed -i "s|^LINUX_OPTIONS=.*|LINUX_OPTIONS=\"$NEW\"|" /etc/sdboot-manage.conf
+  else
+    echo "LINUX_OPTIONS=\"$NEW\"" >> /etc/sdboot-manage.conf
+  fi
+  sdboot-manage gen
+  echo "systemd-boot: entries regenerated"
+elif [ -f /etc/default/grub ] && command -v grub-mkconfig >/dev/null 2>&1; then
+  CUR="$(sed -n 's/^GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"$/\1/p' /etc/default/grub | tail -1)"
+  NEW="$(merge_cmdline "$CUR")"
+  if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub; then
+    sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW\"|" /etc/default/grub
+  else
+    echo "GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW\"" >> /etc/default/grub
+  fi
+  # Boot our kernel by default: GRUB_DEFAULT=saved plus grub-set-default on its menu entry id.
+  if grep -q '^GRUB_DEFAULT=' /etc/default/grub; then
+    sed -i 's|^GRUB_DEFAULT=.*|GRUB_DEFAULT=saved|' /etc/default/grub
+  else
+    echo 'GRUB_DEFAULT=saved' >> /etc/default/grub
+  fi
+  grub-mkconfig -o /boot/grub/grub.cfg
+  ENTRY="$(awk -v k="vmlinuz-$PKGBASE" '
+    /^submenu /  { match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); sub_id = substr($0, RSTART + 22, RLENGTH - 22) }
+    /^[ \t]*menuentry / && index($0, "fallback") == 0 && index($0, "recovery") == 0 { match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); id = substr($0, RSTART + 22, RLENGTH - 22); top = ($0 ~ /^menuentry/) }
+    index($0, k) && id != "" { print (top || sub_id == "" ? id : sub_id ">" id); exit }
+  ' /boot/grub/grub.cfg)"
+  if [ -n "$ENTRY" ]; then
+    grub-set-default "$ENTRY" && echo "grub default: $ENTRY"
+  else
+    echo "warn: no grub entry for vmlinuz-$PKGBASE found; default left as it was"
+  fi
+else
+  echo "warn: no limine, systemd-boot (sdboot-manage) or grub config found; add to the kernel"
+  echo "      command line by hand: $CMDLINE_ADD"
+fi
+
+msg "status"
+echo "kernel package: $(pacman -Q "$PKGBASE" 2>/dev/null || echo 'not installed')"
+echo "running:        $(uname -r)"
+echo "release:        $TAG"
+if [ "$NEED_REBOOT" = 1 ]; then
+  echo "reboot into $PKGBASE to finish"
+fi

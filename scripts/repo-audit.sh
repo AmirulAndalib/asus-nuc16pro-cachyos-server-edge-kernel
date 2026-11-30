@@ -92,9 +92,10 @@ fi
 # ---------------------------------------------------------------- 4. updater in sync
 hdr "generated updater in sync with its sources"
 if [ -x scripts/assemble-kernel-updater.sh ] || [ -f scripts/assemble-kernel-updater.sh ]; then
-  before="$(md5sum scripts/nuc16pro-kernel-updater.sh 2>/dev/null | cut -d' ' -f1)"
+  gen() { md5sum scripts/nuc16pro-kernel-updater.sh scripts/nuc16pro-cachyos-updater.sh 2>/dev/null | cut -d' ' -f1 | tr '\n' ' '; }
+  before="$(gen)"
   bash scripts/assemble-kernel-updater.sh >/dev/null 2>&1
-  after="$(md5sum scripts/nuc16pro-kernel-updater.sh 2>/dev/null | cut -d' ' -f1)"
+  after="$(gen)"
   if [ "$before" = "$after" ]; then
     pass "committed updater matches its spliced sources"
     detail "md5=$after"
@@ -108,7 +109,7 @@ hdr "splice markers resolve to real files"
 missing=""
 while IFS= read -r m; do
   [ -f "$m" ] || missing="$missing $m"
-done < <(grep -oE '@@FILE:[^@]+@@' scripts/nuc16pro-kernel-updater.sh.in 2>/dev/null \
+done < <(grep -ohE '@@FILE:[^@]+@@' scripts/nuc16pro-*-updater.sh.in 2>/dev/null \
          | sed 's/@@FILE://; s/@@$//' | sort -u)
 if [ -z "$missing" ]; then pass "every @@FILE:...@@ marker points at a tracked file"; else fail "marker targets missing:$missing"; fi
 
@@ -148,6 +149,16 @@ elif grep -qF "\`$want\`" README.md; then
   detail "$want"
 else
   fail "README.md does not quote the current GRUB_CMDLINE_ADD: $want"
+fi
+
+# The CachyOS updater (beta branch) carries its own copy of the command line; it must match.
+if [ -f scripts/nuc16pro-cachyos-updater.sh.in ]; then
+  arch_want="$(grep -m1 "^CMDLINE_ADD=" scripts/nuc16pro-cachyos-updater.sh.in | cut -d'"' -f2)"
+  if [ "$arch_want" = "$want" ]; then
+    pass "CachyOS updater uses the same kernel command line"
+  else
+    fail "CachyOS updater CMDLINE_ADD differs from the Ubuntu GRUB_CMDLINE_ADD"
+  fi
 fi
 
 # ---------------------------------------------------------------- 8. actions pinned to SHA

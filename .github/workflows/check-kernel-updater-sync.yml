@@ -17,6 +17,8 @@ on:
     paths:
       - 'scripts/nuc16pro-kernel-updater.sh'
       - 'scripts/nuc16pro-kernel-updater.sh.in'
+      - 'scripts/nuc16pro-cachyos-updater.sh'
+      - 'scripts/nuc16pro-cachyos-updater.sh.in'
       - 'scripts/assemble-kernel-updater.sh'
       - 'scripts/nuc16pro-healthcheck.sh'
       - 'modprobe.d/**'
@@ -27,6 +29,8 @@ on:
     paths:
       - 'scripts/nuc16pro-kernel-updater.sh'
       - 'scripts/nuc16pro-kernel-updater.sh.in'
+      - 'scripts/nuc16pro-cachyos-updater.sh'
+      - 'scripts/nuc16pro-cachyos-updater.sh.in'
       - 'scripts/assemble-kernel-updater.sh'
       - 'scripts/nuc16pro-healthcheck.sh'
       - 'modprobe.d/**'
@@ -69,7 +73,7 @@ jobs:
         run: |
           set -uo pipefail
 
-          if git diff --exit-code -- scripts/nuc16pro-kernel-updater.sh; then
+          if git diff --exit-code -- scripts/nuc16pro-kernel-updater.sh scripts/nuc16pro-cachyos-updater.sh; then
             echo "in sync"
             {
               echo "## Kernel updater is in sync"

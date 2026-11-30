@@ -247,7 +247,7 @@ jobs:
 
           bash scripts/assemble-kernel-updater.sh
 
-          if git diff --exit-code -- scripts/nuc16pro-kernel-updater.sh; then
+          if git diff --exit-code -- scripts/nuc16pro-kernel-updater.sh scripts/nuc16pro-cachyos-updater.sh; then
             echo "in sync"
             exit 0
           fi
