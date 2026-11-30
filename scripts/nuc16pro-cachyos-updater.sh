@@ -89,25 +89,37 @@ pkg_install curl jq zstd ethtool lm_sensors smartmontools nvme-cli \
 pkg_install intel-media-driver vpl-gpu-rt libva-utils vulkan-swrast \
   || echo "warn: media packages not installed, continuing"
 
-msg "fetching the latest CachyOS kernel release"
 LAST_TAG_FILE="$STATE_DIR/last-installed-tag"
 LAST_TAG="$(cat "$LAST_TAG_FILE" 2>/dev/null || true)"
-fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" > "$WORK_DIR/releases.json"
-# arch-v* only: the v*, scx-* and fw-* streams in the same repository are the Ubuntu packages.
-jq '[.[] | select(.tag_name | startswith("arch-v"))] | .[0]' "$WORK_DIR/releases.json" > "$WORK_DIR/release.json"
-TAG="$(jq -r '.tag_name // empty' "$WORK_DIR/release.json")"
-[ -n "$TAG" ] || { echo "no arch-v* release in ${OWNER_REPO} yet"; exit 1; }
-[[ "$TAG" =~ ^arch-v[0-9A-Za-z.+_-]+$ ]] || { echo "unexpected tag '$TAG'"; exit 1; }
+if [ -n "${NUC16PRO_LOCAL_PKGS:-}" ]; then
+  # Install from a directory holding the packages and SHA256SUMS (a downloaded workflow artifact,
+  # or a machine without GitHub access) instead of the latest release.
+  msg "using local packages from $NUC16PRO_LOCAL_PKGS"
+  [ -f "$NUC16PRO_LOCAL_PKGS/SHA256SUMS" ] || { echo "no SHA256SUMS in $NUC16PRO_LOCAL_PKGS"; exit 1; }
+  rm -rf "$WORK_DIR/pkg" && cp -r "$NUC16PRO_LOCAL_PKGS" "$WORK_DIR/pkg"
+  TAG="local-$(sha256sum "$WORK_DIR/pkg/SHA256SUMS" | cut -c1-12)"
+  LAST_TAG=""
+else
+  msg "fetching the latest CachyOS kernel release"
+  fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" > "$WORK_DIR/releases.json"
+  # arch-v* only: the v*, scx-* and fw-* streams in the same repository are the Ubuntu packages.
+  jq '[.[] | select(.tag_name | startswith("arch-v"))] | .[0]' "$WORK_DIR/releases.json" > "$WORK_DIR/release.json"
+  TAG="$(jq -r '.tag_name // empty' "$WORK_DIR/release.json")"
+  [ -n "$TAG" ] || { echo "no arch-v* release in ${OWNER_REPO} yet"; exit 1; }
+  [[ "$TAG" =~ ^arch-v[0-9A-Za-z.+_-]+$ ]] || { echo "unexpected tag '$TAG'"; exit 1; }
+fi
 echo "latest: $TAG (installed: ${LAST_TAG:-none})"
 
 INSTALLED_VER="$(pacman -Q "$PKGBASE" 2>/dev/null | awk '{print $2}' || true)"
 if [ "$TAG" != "$LAST_TAG" ] || [ -z "$INSTALLED_VER" ]; then
-  rm -rf "$WORK_DIR/pkg" && mkdir -p "$WORK_DIR/pkg"
-  ( cd "$WORK_DIR/pkg"
-    jq -r '.assets[] | select(.name | test("\\.pkg\\.tar\\.zst$|^SHA256SUMS$|^BUILD_MANIFEST$")) | .browser_download_url' \
-      "$WORK_DIR/release.json" | while read -r url; do fetch -O "$url"; done
-    sha256sum --strict -c SHA256SUMS
-  )
+  if [ -z "${NUC16PRO_LOCAL_PKGS:-}" ]; then
+    rm -rf "$WORK_DIR/pkg" && mkdir -p "$WORK_DIR/pkg"
+    ( cd "$WORK_DIR/pkg"
+      jq -r '.assets[] | select(.name | test("\\.pkg\\.tar\\.zst$|^SHA256SUMS$|^BUILD_MANIFEST$")) | .browser_download_url' \
+        "$WORK_DIR/release.json" | while read -r url; do fetch -O "$url"; done
+    )
+  fi
+  ( cd "$WORK_DIR/pkg" && sha256sum --strict -c SHA256SUMS )
   mapfile -t PKGS < <(find "$WORK_DIR/pkg" -maxdepth 1 -name "${PKGBASE}-*.pkg.tar.zst" ! -name '*-dbg-*' | sort)
   [ "${#PKGS[@]}" -gt 0 ] || { echo "release $TAG has no ${PKGBASE} packages"; exit 1; }
   # -U on a package with the same name replaces the previous build; the repository's own
