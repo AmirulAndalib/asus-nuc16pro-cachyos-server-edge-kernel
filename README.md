@@ -112,13 +112,15 @@ The reasons behind these choices are in [finding 20](docs/TUNING-FINDINGS.md#20-
 
 ## Releases
 
-The repo publishes three release streams. The on-box updater picks each by its tag prefix.
+The repo publishes three release streams, plus a fourth for the CachyOS port on the
+`beta/cachyos` branch. Each updater picks its streams by tag prefix.
 
 | Stream | Tag | Built by | Contents |
 | ------ | --- | -------- | -------- |
 | Kernel | `v{KERNEL}-cachyos-servermax-nuc16pro-pantherlake-{YYYYMMDD}.{RUN}` | `build-cachyos-server.yml` | `linux-image`, `linux-headers` and `linux-libc-dev` `.deb`s, `SHA256SUMS`, `BUILD_MANIFEST`, and the updater with its sha256 |
 | Schedulers | `scx-v{VERSION}-{YYYYMMDD}.{RUN}` | `build-scx-schedulers.yml` | `scx_flash`, `scx_bpfland`, `scx_p2dq`, `scx_rusty`, `scx_beerland`, `scx_lavd`, `scx_loader`, `scxctl` and their unit, DBus and polkit files |
 | Firmware | `fw-{YYYYMMDD}.{RUN}` | `build-firmware.yml` | `nuc16pro-firmware.tar.zst`, file list, upstream versions, `MANIFEST` of source commits and tags, `SHA256SUMS` |
+| CachyOS (beta) | `arch-v{KERNEL}-cachyos-servermax-nuc16pro-pantherlake-{YYYYMMDD}.{RUN}` | `build-cachyos-pacman.yml` | `linux-cachyos-nuc16pro` pacman packages, `SHA256SUMS`, `BUILD_MANIFEST`; see [docs/CACHYOS-BETA.md](docs/CACHYOS-BETA.md) |
 
 `BUILD_MANIFEST` records what was really built: the optimisation level is read back from the
 final `.config`, and `CPU_TARGET` from a compiled object's command line. Check the CPU target
