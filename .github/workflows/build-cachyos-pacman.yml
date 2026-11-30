@@ -8,6 +8,15 @@ name: Build NUC 16 Pro kernel for CachyOS (beta)
 run-name: CachyOS kernel build (beta${{ inputs.publish && ', publish' || ', no release' }})
 
 on:
+  # The branch push is how the beta gets built: GitHub only offers a manual dispatch for workflows
+  # on the default branch, and this one stays off master until the move. A push never publishes.
+  push:
+    branches: [beta/cachyos]
+    paths:
+      - '.github/workflows/build-cachyos-pacman.yml'
+      - 'scripts/build-cachyos-pacman.sh'
+      - 'scripts/test-kernel-boot.sh'
+      - 'config/servermax.config'
   workflow_dispatch:
     inputs:
       publish:
