@@ -51,6 +51,29 @@ sed -i '/### Save configuration for later reuse/i\
 ' "$P/PKGBUILD"
 grep -q 'nuc16pro servermax fragment' "$P/PKGBUILD" || { echo "error: prepare() hook not inserted"; exit 1; }
 
+# The PKGBUILD's b2sums list matches its default sources. ThinLTO appends dkms-clang.patch, which
+# has no sum, and makepkg stops on the length mismatch. Pad with SKIP for exactly the appended
+# entries, so every source the list does cover is still checked, and fail if anything other than
+# that patch (and the signature files, which are always SKIP) goes unchecked.
+cat >> "$P/PKGBUILD" <<'PAD'
+
+# nuc16pro: sums for the sources the chosen options append (ThinLTO adds dkms-clang.patch)
+while [ "${#b2sums[@]}" -lt "${#source[@]}" ]; do b2sums+=('SKIP'); done
+PAD
+EXTRA="$(sudo -u "$BUILD_USER" env -u CI -u GITHUB_RUN_ID _use_llvm_lto=thin bash -c '
+  cd "$1"; source ./PKGBUILD >/dev/null 2>&1
+  for ((i = 0; i < ${#source[@]}; i++)); do [ "${b2sums[$i]}" = SKIP ] && echo "${source[$i]##*/}"; done | grep -vE "\.(asc|sig)$" || true' _ "$P")"
+echo "sources without a checksum: ${EXTRA:-none}"
+case "$EXTRA" in
+  ""|"dkms-clang.patch") ;;
+  *) echo "error: unexpected unchecked sources: $EXTRA"; exit 1 ;;
+esac
+# The kernel tarball must come with a detached signature for makepkg to check against
+# validpgpkeys; the PKGBUILD writes it as a {,.asc} brace pair, so look in the sourced array.
+SIGS="$(sudo -u "$BUILD_USER" bash -c 'cd "$1"; source ./PKGBUILD >/dev/null 2>&1
+  printf "%s\n" "${source[@]}" | grep -cE "\.(asc|sig)$"' _ "$P" || true)"
+[ "${SIGS:-0}" -ge 1 ] || { echo "error: no source signature in the PKGBUILD"; exit 1; }
+
 msg "signing keys"
 # The PKGBUILD's source tarball comes with a detached signature from the keys in validpgpkeys.
 mapfile -t KEYS < <(sed -n '/^validpgpkeys=(/,/)/p' "$P/PKGBUILD" | grep -oE '[0-9A-F]{40}')
@@ -64,16 +87,12 @@ msg "build"
 # _is_ci_build in the PKGBUILD switches to -Os and reduced debug info whenever CI or
 # GITHUB_RUN_ID is set; both are cleared so a CI build is the same -O3 kernel CachyOS ships.
 # KCFLAGS is read by the kernel Makefile after the arch -march, so it sets code generation.
-# --skipchecksums: the PKGBUILD's b2sums list only matches its default options, and ThinLTO adds
-# dkms-clang.patch to the sources without a sum, which makepkg rejects as a size mismatch. The
-# kernel tarball is still verified against its detached signature (validpgpkeys above), and the
-# patches come over HTTPS from the same CachyOS repository the Ubuntu build uses.
 cd "$P"
 sudo -u "$BUILD_USER" env -u CI -u GITHUB_RUN_ID -u GITHUB_ACTIONS \
   KCFLAGS="$CPU_CFLAGS" \
   _cc_harder=yes _HZ_ticks=100 _preempt=lazy _hugepage=always _use_llvm_lto=thin \
   _use_lto_suffix=no _processor_opt=GENERIC_V3 _cpusched=eevdf _build_debug=no \
-  makepkg -s --noconfirm --cleanbuild --skipchecksums
+  makepkg -s --noconfirm --cleanbuild
 
 msg "verifying what was built"
 SRC="$(find "$P/src" -maxdepth 1 -type d -name 'cachyos-*' | head -1)"
