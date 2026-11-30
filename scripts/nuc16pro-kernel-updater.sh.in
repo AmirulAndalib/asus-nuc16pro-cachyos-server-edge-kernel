@@ -14,6 +14,9 @@ LOCK_FILE="/run/nuc16pro-kernel-updater.lock"
 mkdir -p "$STATE_DIR" "$LOG_DIR"
 install -d -m 0700 -o root -g root "$WORK_DIR"
 
+# LVM tools warn about every inherited descriptor; grub-probe runs vgs, which would otherwise
+# print "File descriptor 9 ... leaked" for this lock on every grub update.
+export LVM_SUPPRESS_FD_WARNINGS=1
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
   echo "another instance is already running"
@@ -716,7 +719,7 @@ msg "installing firmware"
 # publishes the upstream firmware this box loads as fw-* releases; this installs the newest.
 # Everything but microcode goes to /lib/firmware/updates/, which the kernel searches before
 # /lib/firmware/ and which no package writes to, so a package upgrade cannot undo it. Microcode
-# goes to /lib/firmware/intel-ucode/, where the initramfs hook looks, and only when it is newer
+# goes to /lib/firmware/intel-ucode/, where dracut builds the early microcode image from, and only when it is newer
 # than what is there. Changes load at the next boot; nothing is reloaded live.
 # NUC16PRO_FIRMWARE=0 turns this off.
 FW_TAG_FILE="$STATE_DIR/firmware-release-tag"

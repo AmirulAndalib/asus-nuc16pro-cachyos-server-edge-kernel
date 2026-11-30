@@ -33,5 +33,6 @@ wireless-regdb regulatory.db
 wireless-regdb regulatory.db.p7s
 
 # CPU microcode for Panther Lake (family 6, model 0xcc, every stepping). Loaded from the early
-# initramfs, so it goes to /lib/firmware/intel-ucode/ where the initramfs hook looks for it.
+# initramfs, so it goes to /lib/firmware/intel-ucode/, where dracut (this box's initramfs
+# builder) picks it up for the early microcode image.
 intel-ucode 06-cc-*
