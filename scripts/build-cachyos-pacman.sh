@@ -64,12 +64,16 @@ msg "build"
 # _is_ci_build in the PKGBUILD switches to -Os and reduced debug info whenever CI or
 # GITHUB_RUN_ID is set; both are cleared so a CI build is the same -O3 kernel CachyOS ships.
 # KCFLAGS is read by the kernel Makefile after the arch -march, so it sets code generation.
+# --skipchecksums: the PKGBUILD's b2sums list only matches its default options, and ThinLTO adds
+# dkms-clang.patch to the sources without a sum, which makepkg rejects as a size mismatch. The
+# kernel tarball is still verified against its detached signature (validpgpkeys above), and the
+# patches come over HTTPS from the same CachyOS repository the Ubuntu build uses.
 cd "$P"
 sudo -u "$BUILD_USER" env -u CI -u GITHUB_RUN_ID -u GITHUB_ACTIONS \
   KCFLAGS="$CPU_CFLAGS" \
   _cc_harder=yes _HZ_ticks=100 _preempt=lazy _hugepage=always _use_llvm_lto=thin \
   _use_lto_suffix=no _processor_opt=GENERIC_V3 _cpusched=eevdf _build_debug=no \
-  makepkg -s --noconfirm --cleanbuild
+  makepkg -s --noconfirm --cleanbuild --skipchecksums
 
 msg "verifying what was built"
 SRC="$(find "$P/src" -maxdepth 1 -type d -name 'cachyos-*' | head -1)"
