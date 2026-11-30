@@ -1,0 +1,146 @@
+name: Build NUC 16 Pro kernel for CachyOS (beta)
+
+# Beta: the same ServerMax kernel as build-cachyos-server.yml, packaged for CachyOS with makepkg
+# instead of as .debs, for the planned move of the box from Ubuntu to CachyOS. Manual only until
+# that move. Releases are pre-releases tagged arch-v..., a prefix the Ubuntu updater, the
+# firmware workflow and the drift check all ignore.
+
+run-name: CachyOS kernel build (beta${{ inputs.publish && ', publish' || ', no release' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish a pre-release (off = build, boot-test and keep a workflow artifact)'
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: nuc16pro-cachyos-pacman
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and boot-test the CachyOS packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read         # checkout only; this job runs the upstream PKGBUILD
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        uses: rokibhasansagar/slimhub_actions@5560c2d964bc240edfc5a0855b4b2c8261a29f29  # v25.42.5
+        with:
+          retain: "compiler_gcc,docker_buildkit,vcs"
+
+      - name: Ensure swap
+        run: |
+          set -euo pipefail
+          # ThinLTO linking and pahole's BTF pass spike past the runner's RAM; see the Ubuntu build.
+          if [ -z "$(swapon --show=NAME --noheadings)" ]; then
+            sudo fallocate -l 32G /mnt/swapfile-cachyos || sudo dd if=/dev/zero of=/mnt/swapfile-cachyos bs=1M count=32768 status=none
+            sudo chmod 600 /mnt/swapfile-cachyos
+            sudo mkswap /mnt/swapfile-cachyos
+            sudo swapon /mnt/swapfile-cachyos
+          fi
+          free -h; swapon --show
+
+      - name: Build in the CachyOS container
+        run: |
+          set -euo pipefail
+          docker pull cachyos/cachyos-v3:latest
+          echo "image: $(docker inspect --format '{{index .RepoDigests 0}}' cachyos/cachyos-v3:latest)" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker run --rm --shm-size=4g --ulimit nofile=1048576:1048576 \
+            -v "$PWD:/work" -w /work \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            cachyos/cachyos-v3:latest bash /work/scripts/build-cachyos-pacman.sh
+          {
+            echo '## Build manifest'
+            echo '```'
+            cat dist/BUILD_MANIFEST
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Boot test (QEMU/KVM)
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y qemu-system-x86 busybox-static >/dev/null
+          sudo chmod 666 /dev/kvm
+          bash scripts/test-kernel-boot.sh dist/
+          echo "Kernel booted in QEMU/KVM (BOOT_TEST_SUCCESS)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: nuc16pro-cachyos-packages
+          path: dist/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish the CachyOS pre-release
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write        # publish the GitHub Release
+      id-token: write        # OIDC token for build provenance signing
+      attestations: write    # write the provenance attestation
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: nuc16pro-cachyos-packages
+          path: dist
+
+      - name: Create pre-release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --strict -c SHA256SUMS
+          m() { sed -n "s/^$1=//p" BUILD_MANIFEST; }
+          KVER="$(m KERNEL_VERSION)"
+          [[ "$KVER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-rc[0-9]+)?$ ]] || { echo "error: odd kernel version '$KVER'"; exit 1; }
+          TAG="arch-v${KVER}-cachyos-servermax-nuc16pro-pantherlake-$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+          {
+            echo "## Linux ${KVER} ServerMax for CachyOS (beta)"
+            echo
+            echo "The same kernel as the Ubuntu releases, packaged with makepkg for CachyOS. Not yet run on the NUC, which stays on Ubuntu until the move; built and booted in QEMU only."
+            echo
+            echo '```'
+            cat BUILD_MANIFEST
+            echo '```'
+            echo
+            echo "Install on CachyOS: \`sudo pacman -U linux-cachyos-nuc16pro-*.pkg.tar.zst\`, or run \`scripts/nuc16pro-cachyos-updater.sh\`."
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+            echo
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+            --target "$GITHUB_SHA" --title "Linux ${KVER} • ServerMax for CachyOS (beta)" \
+            --notes-file "$RUNNER_TEMP/notes.md" ./*.pkg.tar.zst SHA256SUMS BUILD_MANIFEST
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: dist/*.pkg.tar.zst

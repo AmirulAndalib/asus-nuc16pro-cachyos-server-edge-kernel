@@ -3,27 +3,32 @@
 # Exit 0 when the kernel boots to init and prints BOOT_TEST_SUCCESS; exit 1 otherwise.
 #
 # Usage: test-kernel-boot.sh [dist-dir]
-# Requires: qemu-system-x86_64 (with KVM), busybox-static (for the initrd), dpkg
+# Requires: qemu-system-x86_64 (with KVM), busybox-static (for the initrd), and dpkg for a
+# .deb or tar with zstd for a pacman package.
 set -euo pipefail
 
 DIST="${1:-/work/dist}"
 TIMEOUT_SECS=180
 
-# Find the linux-image .deb (exclude debug variant)
+# Either a Debian linux-image package or an Arch/CachyOS kernel package (not -headers, not -dbg).
 DEB="$(find "$DIST" -maxdepth 1 -name 'linux-image-*.deb' ! -name '*-dbg_*' | head -1)"
-if [ -z "$DEB" ]; then
-  echo "boot-test: error: no linux-image .deb in $DIST" >&2
+PKG="$(find "$DIST" -maxdepth 1 -name 'linux-*.pkg.tar.zst' ! -name '*-headers-*' ! -name '*-dbg-*' | head -1)"
+EXTRACT_DIR="$(mktemp -d /tmp/boot-extract-XXXXXX)"
+if [ -n "$DEB" ]; then
+  echo "boot-test: deb = $(basename "$DEB")"
+  dpkg -x "$DEB" "$EXTRACT_DIR"
+  VMLINUZ="$(find "$EXTRACT_DIR/boot" -name 'vmlinuz-*' | head -1)"
+elif [ -n "$PKG" ]; then
+  echo "boot-test: pkg = $(basename "$PKG")"
+  tar --zstd -xf "$PKG" -C "$EXTRACT_DIR" usr/lib/modules
+  VMLINUZ="$(find "$EXTRACT_DIR/usr/lib/modules" -maxdepth 2 -name vmlinuz | head -1)"
+else
+  echo "boot-test: error: no linux-image .deb or kernel .pkg.tar.zst in $DIST" >&2
+  rm -rf "$EXTRACT_DIR"
   exit 1
 fi
-echo "boot-test: deb = $(basename "$DEB")"
-
-# Extract vmlinuz without installing the package
-EXTRACT_DIR="$(mktemp -d /tmp/boot-extract-XXXXXX)"
-dpkg -x "$DEB" "$EXTRACT_DIR"
-VMLINUZ="$(find "$EXTRACT_DIR/boot" -name 'vmlinuz-*' | head -1)"
 if [ -z "$VMLINUZ" ]; then
-  echo "boot-test: error: vmlinuz not found in $DEB" >&2
-  ls -la "$EXTRACT_DIR/boot/" || true
+  echo "boot-test: error: vmlinuz not found in the package" >&2
   rm -rf "$EXTRACT_DIR"
   exit 1
 fi
