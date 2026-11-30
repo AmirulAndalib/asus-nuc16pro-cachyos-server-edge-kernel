@@ -100,5 +100,38 @@ Expected in a VM and not a fault: no xe driver, render node or VA-API (no Intel 
 left on `none` (the I/O rule covers `sd*`, `mmcblk*` and `nvme*`), `kernel.nmi_watchdog` refused,
 and "Model not found in latest microcode list".
 
-Not tested: the limine and systemd-boot command-line paths (`limine-update`, `sdboot-manage gen`
-are assumed from CachyOS's tooling, not run), and everything hardware-specific listed above.
+### Boot loaders and hardware (2026-12-01)
+
+UEFI guests (OVMF, q35) on overlays of the same disk, set up the way the CachyOS installer leaves
+them.
+
+- **limine** (limine 12.11, limine-entry-tool 1.40): the FAT32 ESP mounted from fstab at `/efi`,
+  `KERNEL_CMDLINE[default]` split over two `+=` lines with `root=` on one. The updater rebuilds the
+  whole value, merges ours in and writes one line, so `root=` stays; the firmware booted Limine
+  (`BootCurrent: 0008`), which booted our kernel with the full command line. Two runs leave the
+  file identical.
+- **systemd-boot** (systemd 262, systemd-boot-manager 21): the ESP at `/boot`. `sdboot-manage gen`
+  wrote the entry with our options after its own `root=`, and `bootctl status` reported
+  `Current Entry: linux-cachyos-nuc16pro.conf` after reboot.
+- **Wi-Fi**: the host's BE211 (unused on the box, its own IOMMU group) passed through to the guest
+  with VFIO. Our kernel detects it, loads `sc-a0-wh-b0-c107` from the repo's linux-firmware under
+  `iwlmld`, `power_scheme=1` applies and power save is off, and a scan found 28 networks on 2.4
+  and 5 GHz.
+- **Ethernet**: one I226-V taken out of the bond and passed through. `igc` binds (NVM `2036:88b6`),
+  2500 Mb/s full duplex, and the power unit's 4096-entry rings are applied. Traffic through it
+  was not tested: the bond carries that NIC's MAC, so the guest appeared on the LAN as the host
+  and the test was stopped and the NIC returned to the bond at once.
+
+Found and fixed:
+
+- CachyOS ships `/etc/default/limine` with no trailing newline, so a plain `>>` glued the new line
+  onto the last comment. Every append now goes through `append_line`, which adds the newline first.
+- The updater read only the last `KERNEL_CMDLINE[default]` line and overwrote all of them, which
+  would have dropped `root=` from a split command line.
+- Our kernel was limine's default only because it sorted first, and systemd-boot picked its
+  default by name. The updater now puts `linux-cachyos-nuc16pro` at the front of limine's
+  `BOOT_ORDER` and runs `bootctl set-default`.
+
+Not tested in a VM, and left for the box after the move: the GPU (xe, GuC, HuC, GSC, VA-API) and
+the NPU, which would mean taking the iGPU away from the running host; the power and thermal units
+against the real platform sysfs; and the bond itself.

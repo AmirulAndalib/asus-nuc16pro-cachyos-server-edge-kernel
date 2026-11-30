@@ -60,6 +60,13 @@ pkg_install() {
   done
   [ "${#want[@]}" -eq 0 ] || pacman -S --needed --noconfirm "${want[@]}"
 }
+# Append a line to a config file, adding the newline the file may lack first (CachyOS ships
+# /etc/default/limine without one, and a bare >> would glue the new line onto its last comment).
+append_line() {
+  if [ -s "$1" ] && [ -n "$(tail -c1 "$1")" ]; then echo >> "$1"; fi
+  printf '%s
+' "$2" >> "$1"
+}
 # Drop every key the new command line sets from an existing one, then append ours, so a rerun
 # never stacks duplicates and an old value is replaced rather than shadowed.
 merge_cmdline() {
@@ -1189,7 +1196,7 @@ Environment=VK_DRIVER_FILES=$LVP_ICD
 Environment=VK_ICD_FILENAMES=$LVP_ICD
 GRD_VK
     for kv in "VK_DRIVER_FILES=$LVP_ICD" "VK_ICD_FILENAMES=$LVP_ICD"; do
-      grep -q "^${kv%%=*}=" /etc/environment 2>/dev/null || echo "$kv" >> /etc/environment
+      grep -q "^${kv%%=*}=" /etc/environment 2>/dev/null || append_line /etc/environment "$kv"
     done
     systemctl daemon-reload
     systemctl try-restart gnome-remote-desktop.service || true
@@ -1211,13 +1218,29 @@ msg "kernel command line and boot entry"
 # kernel's mkinitcpio hook has already written /boot/vmlinuz-$PKGBASE and its initramfs.
 if [ -f /etc/default/limine ] && command -v limine-update >/dev/null 2>&1; then
   # limine-entry-tool: KERNEL_CMDLINE[default] applies to every kernel it generates entries for.
-  CUR="$(sed -n 's/^KERNEL_CMDLINE\[default\]+\{0,1\}="\(.*\)"$/\1/p' /etc/default/limine | tail -1)"
+  # A CachyOS install can split it over several lines, "=" setting and "+=" appending, quoted or
+  # not, with root= on one of them. Rebuild the whole value in that order, merge ours into it, and
+  # write it back as one "=" line so nothing (root= least of all) is lost.
+  CUR="$(awk '
+    /^KERNEL_CMDLINE\[default\][+]?=/ {
+      v = $0; add = (v ~ /^KERNEL_CMDLINE\[default\][+]=/)
+      sub(/^KERNEL_CMDLINE\[default\][+]?=/, "", v); gsub(/^"|"$/, "", v)
+      cur = add ? cur " " v : v
+    }
+    END { print cur }' /etc/default/limine)"
+  # Nothing configured yet: start from the running kernel's own root= and options.
+  [ -n "${CUR// /}" ] || CUR="$(tr ' ' '\n' < /proc/cmdline | grep -vE '^(BOOT_IMAGE|initrd)=' | tr '\n' ' ')"
   NEW="$(merge_cmdline "$CUR")"
-  if grep -q '^KERNEL_CMDLINE\[default\]' /etc/default/limine; then
-    sed -i "s|^KERNEL_CMDLINE\[default\].*|KERNEL_CMDLINE[default]=\"$NEW\"|" /etc/default/limine
-  else
-    echo "KERNEL_CMDLINE[default]=\"$NEW\"" >> /etc/default/limine
-  fi
+  sed -i '/^KERNEL_CMDLINE\[default\]/d' /etc/default/limine
+  append_line /etc/default/limine "KERNEL_CMDLINE[default]=\"$NEW\""
+  # limine boots the OS's first kernel entry by default, and BOOT_ORDER sets the kernel order
+  # (CachyOS ships "*, *fallback, Snapshots", so ours was first only by luck). Put ours in front.
+  BO="$(sed -n 's/^BOOT_ORDER="\(.*\)"$/\1/p' /etc/default/limine | tail -1)"
+  case "$BO" in
+    "$PKGBASE,"*) ;;
+    "") append_line /etc/default/limine "BOOT_ORDER=\"$PKGBASE, *, *fallback, Snapshots\"" ;;
+    *) sed -i "s|^BOOT_ORDER=\".*\"$|BOOT_ORDER=\"$PKGBASE, $BO\"|" /etc/default/limine ;;
+  esac
   limine-update
   echo "limine: entries regenerated"
 elif [ -f /etc/sdboot-manage.conf ] && command -v sdboot-manage >/dev/null 2>&1; then
@@ -1226,23 +1249,29 @@ elif [ -f /etc/sdboot-manage.conf ] && command -v sdboot-manage >/dev/null 2>&1;
   if grep -q '^LINUX_OPTIONS=' /etc/sdboot-manage.conf; then
     sed -i "s|^LINUX_OPTIONS=.*|LINUX_OPTIONS=\"$NEW\"|" /etc/sdboot-manage.conf
   else
-    echo "LINUX_OPTIONS=\"$NEW\"" >> /etc/sdboot-manage.conf
+    append_line /etc/sdboot-manage.conf "LINUX_OPTIONS=\"$NEW\""
   fi
   sdboot-manage gen
   echo "systemd-boot: entries regenerated"
+  # systemd-boot otherwise picks the default by its own sort of the entry names.
+  if [ -f "$(bootctl --print-boot-path 2>/dev/null)/loader/entries/$PKGBASE.conf" ]; then
+    bootctl set-default "$PKGBASE.conf" && echo "systemd-boot default: $PKGBASE.conf"
+  else
+    echo "warn: no systemd-boot entry $PKGBASE.conf found; default left as it was"
+  fi
 elif [ -f /etc/default/grub ] && command -v grub-mkconfig >/dev/null 2>&1; then
   CUR="$(sed -n 's/^GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"$/\1/p' /etc/default/grub | tail -1)"
   NEW="$(merge_cmdline "$CUR")"
   if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub; then
     sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW\"|" /etc/default/grub
   else
-    echo "GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW\"" >> /etc/default/grub
+    append_line /etc/default/grub "GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW\""
   fi
   # Boot our kernel by default: GRUB_DEFAULT=saved plus grub-set-default on its menu entry id.
   if grep -q '^GRUB_DEFAULT=' /etc/default/grub; then
     sed -i 's|^GRUB_DEFAULT=.*|GRUB_DEFAULT=saved|' /etc/default/grub
   else
-    echo 'GRUB_DEFAULT=saved' >> /etc/default/grub
+    append_line /etc/default/grub 'GRUB_DEFAULT=saved'
   fi
   grub-mkconfig -o /boot/grub/grub.cfg
   ENTRY="$(awk -v k="vmlinuz-$PKGBASE" '
