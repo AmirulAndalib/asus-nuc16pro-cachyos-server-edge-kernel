@@ -288,6 +288,7 @@ for opt in CONFIG_TCP_CONG_BBR3 CONFIG_DEFAULT_BBR3 CONFIG_DEFAULT_FQ CONFIG_MQ_
   _warn_ym "$opt"
 done
 grep -E '^CONFIG_DEFAULT_(TCP_CONG|NET_SCH)=' .config
+grep -qE '^CONFIG_NUMA=y' .config && echo "warn: CONFIG_NUMA still enabled (a dependency selects it)"
 _check_ym  CONFIG_IWLWIFI
 _check_ym  CONFIG_IWLMVM
 _check_ym  CONFIG_OVERLAY_FS
