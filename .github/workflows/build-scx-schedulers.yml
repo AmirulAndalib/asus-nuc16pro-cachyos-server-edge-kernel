@@ -78,11 +78,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          SCX_TAG="$(gh api repos/sched-ext/scx/releases/latest --jq '.tag_name')"
-          if [ -z "$SCX_TAG" ] || [ "$SCX_TAG" = "null" ]; then
-            echo "error: could not resolve sched-ext/scx latest release tag"
+          # Bleeding edge: build sched-ext/scx main HEAD (and scx-loader main), like the
+          # kernel tracks the newest CachyOS release. The label carries the commit, so a new
+          # upstream commit means a new build and an unchanged one is skipped.
+          SCX_SHA="$(git ls-remote https://github.com/sched-ext/scx.git refs/heads/main | cut -c1-12)"
+          if [ -z "$SCX_SHA" ]; then
+            echo "error: could not resolve sched-ext/scx main"
             exit 1
           fi
+          SCX_TAG="main-${SCX_SHA}"
           echo "Upstream scx tag: $SCX_TAG"
           echo "scx_tag=$SCX_TAG" >> "$GITHUB_OUTPUT"
 
@@ -150,7 +154,8 @@ jobs:
           test -f dist/SHA256SUMS
           test -f dist/BUILD_MANIFEST
 
-          for b in scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd scx_loader scxctl; do
+          # scx_flash and scx_beerland are optional: upstream removed them after v1.1.5.
+          for b in scx_cosmos scx_bpfland scx_p2dq scx_rusty scx_lavd scx_loader scxctl; do
             test -x "dist/$b" || { echo "error: dist/$b missing or not executable"; exit 1; }
           done
           for f in scx_loader.service org.scx.Loader.service org.scx.Loader.conf org.scx.Loader.policy; do

@@ -9,10 +9,13 @@ DIST="$WORK/dist"
 
 SCX_TAG="${SCX_TAG:?SCX_TAG env var required, e.g. v1.1.1}"
 
-# These six schedulers come from sched-ext/scx. scx_loader/scxctl live in the separate
+# These schedulers come from sched-ext/scx. scx_loader/scxctl live in the separate
 # sched-ext/scx-loader repo and are built in a dedicated step further down. The device's
 # start script still runs a scheduler directly as a fallback if scx_loader is absent.
-SCX_BINARIES=(scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd)
+# REQUIRED must exist in every tag. OPTIONAL are built only while the tag still has them:
+# upstream removed scx_flash and scx_beerland as unmaintained on 2026-11-26 (after v1.1.5).
+SCX_REQUIRED=(scx_cosmos scx_bpfland scx_p2dq scx_rusty scx_lavd)
+SCX_OPTIONAL=(scx_flash scx_beerland)
 
 msg() { echo ":: $*"; }
 
@@ -37,9 +40,20 @@ cargo --version
 msg "cloning sched-ext/scx at $SCX_TAG"
 mkdir -p "$WORK/build"
 rm -rf "$BUILD"
-git clone --depth=1 --branch "$SCX_TAG" https://github.com/sched-ext/scx.git "$BUILD"
+# Bleeding edge by design, like the kernel: SCX_TAG "main-<sha>" builds sched-ext/scx main
+# (the workflow default); any other value is taken as a tag or branch name.
+case "$SCX_TAG" in main-*) SCX_REF=main ;; *) SCX_REF="$SCX_TAG" ;; esac
+git clone --depth=1 --branch "$SCX_REF" https://github.com/sched-ext/scx.git "$BUILD"
 SCX_COMMIT="$(git -C "$BUILD" rev-parse --short HEAD)"
 echo "scx commit: $SCX_COMMIT"
+SCX_BINARIES=("${SCX_REQUIRED[@]}")
+for b in "${SCX_OPTIONAL[@]}"; do
+  if [ -f "$BUILD/scheds/rust/$b/Cargo.toml" ]; then
+    SCX_BINARIES+=("$b")
+  else
+    echo "$b is not in $SCX_TAG (removed upstream); not built"
+  fi
+done
 
 msg "building: ${SCX_BINARIES[*]}"
 cd "$BUILD"
@@ -51,15 +65,16 @@ cargo build --release --locked "${PKG_ARGS[@]}"
 
 msg "building scx_loader + scxctl (sched-ext/scx-loader control plane)"
 # scx_loader is the DBus on-demand scheduler loader; scxctl is its CLI. They live in a
-# separate repo with its own release cadence. Build the tag matching scx when it exists,
-# otherwise the newest release tag. It used to fall back to the default branch, which is how
-# the scx v1.1.4 release came to ship a loader built from v1.1.3 plus two unreleased commits:
-# this daemon runs as root on the box, so it gets released code only.
+# separate repo. A main build of scx gets scx-loader main as well (the owner's choice on
+# 2026-12-02: the whole stack tracks upstream heads, not releases); a tagged scx build gets
+# the matching loader tag, or the newest loader release when there is none.
 LOADER_SRC="$WORK/build/scx-loader"
 LOADER_REPO="https://github.com/sched-ext/scx-loader.git"
 rm -rf "$LOADER_SRC"
 LOADER_TAG="$SCX_TAG"
-if ! git ls-remote --exit-code --tags "$LOADER_REPO" "refs/tags/$SCX_TAG" >/dev/null 2>&1; then
+if [ "$SCX_REF" = main ]; then
+  LOADER_TAG=main
+elif ! git ls-remote --exit-code --tags "$LOADER_REPO" "refs/tags/$SCX_TAG" >/dev/null 2>&1; then
   LOADER_TAG="$(git ls-remote --tags --refs "$LOADER_REPO" 'v[0-9]*' |
     sed 's#.*refs/tags/##' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -n1)"
   if [ -z "$LOADER_TAG" ]; then

@@ -128,22 +128,20 @@ profile_servermax() {
     # bbr3 on kernels that have it (the shipped default), bbr (v1) on older ones.
     sysctl -qw net.ipv4.tcp_congestion_control=bbr3 2>/dev/null ||
       sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null
-    systemctl stop scx-bench 2>/dev/null   # a scheduler started by profile_scx
     systemctl restart scx_loader 2>/dev/null
   '
   sleep 4   # scx_loader needs a moment to attach scx_flash before benchmarking
 }
 
-# Whole-scheduler comparison: servermax tuning, with scx_loader stopped and another sched_ext
-# scheduler run with its own defaults in a transient unit (scx-bench). scx_flash stays on the
-# shipped scx_loader Server-mode config. profile_servermax stops scx-bench and restarts the
-# loader, so the exit trap always lands back on scx_flash.
+# Whole-scheduler comparison: servermax tuning with scx_loader running another sched_ext
+# scheduler in the same Server mode, so each gets the flags its upstream loader profile
+# gives it for servers. profile_servermax rewrites the config back to scx_flash, so the exit
+# trap always lands back on the shipped scheduler.
 profile_scx() {  # profile_scx <scheduler binary>
   profile_servermax
   apply_root "
-    systemctl stop scx_loader 2>/dev/null
-    sleep 2
-    systemd-run --quiet --unit=scx-bench --collect $(command -v "$1" || echo "/usr/local/bin/$1")
+    printf 'default_sched = \"$1\"\ndefault_mode  = \"Server\"\n' > /etc/scx_loader/config.toml
+    systemctl restart scx_loader 2>/dev/null
   "
   sleep 5
   local ops; ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
@@ -154,6 +152,7 @@ profile_lavd()     { profile_scx scx_lavd; }
 profile_bpfland()  { profile_scx scx_bpfland; }
 profile_p2dq()     { profile_scx scx_p2dq; }
 profile_beerland() { profile_scx scx_beerland; }
+profile_cosmos()   { profile_scx scx_cosmos; }
 
 profile_ultimate() {
   apply_root '
@@ -336,8 +335,8 @@ main() {
               run_bench zswap-compressor bench_mem 1 ;;
     mem)      run_bench mem bench_mem 1 ;;
     scheds)   # scx_flash (shipped) against the other sched_ext schedulers, same tuning otherwise
-              PROFILES="flash lavd bpfland p2dq beerland"; BASE_PROFILE="flash"
-              CAND_PROFILE="lavd bpfland p2dq beerland"
+              PROFILES="flash cosmos lavd bpfland p2dq"; BASE_PROFILE="flash"
+              CAND_PROFILE="cosmos lavd bpfland p2dq"
               run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
