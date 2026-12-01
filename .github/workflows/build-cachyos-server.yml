@@ -178,12 +178,14 @@ jobs:
           # RAM; with no swap the kernel OOM-kills the build (exit 137 = SIGKILL).
           # A swapfile lets those transient peaks spill to disk instead. tmpfs
           # pages are swap-backed too, so this also relieves high baseline usage.
-          if [ -z "$(swapon --show=NAME --noheadings)" ]; then
+          # Hosted runners now ship a 3G /swapfile, so "no swap at all" no longer
+          # means "too little swap": count the total instead.
+          if [ "$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)" -lt $((24 * 1024 * 1024)) ]; then
             SWAPFILE="/mnt/swapfile-cachyos-build"
             # 32 G covers the full DEBUG_INFO + ThinLTO pahole/BTF peak on a
             # 16 GB GHA ubuntu-latest runner while still leaving plenty of disk.
             SWAP_GB=32
-            echo "no active swap - creating ${SWAP_GB}G at ${SWAPFILE}"
+            echo "under 24G of swap - adding ${SWAP_GB}G at ${SWAPFILE}"
             if [ ! -f "$SWAPFILE" ]; then
               sudo fallocate -l "${SWAP_GB}G" "$SWAPFILE" \
                 || sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=$((SWAP_GB * 1024)) status=none
@@ -202,7 +204,7 @@ jobs:
               sudo swapon "$SWAPFILE"
             fi
           else
-            echo "swap already active - leaving as-is"
+            echo "24G or more of swap already active - leaving as-is"
           fi
 
           echo "== after =="
