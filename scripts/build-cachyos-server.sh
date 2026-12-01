@@ -399,14 +399,37 @@ echo "polly: ${POLLY}"
 # CC                  - ccache wraps clang transparently; no cross target needed
 # KCFLAGS             - the Panther Lake code generation flags above
 # KBUILD_DEBARCH=amd64 - ensures amd64-tagged debs on the native x86-64 host
-make ARCH=x86_64 LLVM=1 LLVM_IAS=1 \
-  CC="ccache clang" \
-  KCFLAGS="${CPU_CFLAGS}" \
-  KBUILD_DEBARCH=amd64 \
-  KDEB_PKGVERSION="${KVER}-${PKGREL}-cachyos" \
-  KBUILD_BUILD_USER=github \
-  KBUILD_BUILD_HOST=actions \
-  -j"${JOBS}" bindeb-pkg
+build_debs() {
+  make ARCH=x86_64 LLVM=1 LLVM_IAS=1 \
+    CC="ccache clang" \
+    KCFLAGS="${CPU_CFLAGS}" \
+    KBUILD_DEBARCH=amd64 \
+    KDEB_PKGVERSION="${KVER}-${PKGREL}-cachyos" \
+    KBUILD_BUILD_USER=github \
+    KBUILD_BUILD_HOST=actions \
+    -j"${JOBS}" bindeb-pkg
+}
+
+# A patch can apply cleanly and still fail to compile against a newer point release. The extra
+# patches and Polly are performance work; they must never stop a security kernel from shipping.
+# If the full build fails, reverse the extra patches, drop Polly and build the plain CachyOS
+# kernel with the same config, and say so in the manifest and the release notes.
+BUILD_FALLBACK=none
+if ! build_debs; then
+  if [ -z "${APPLIED_PATCHES}" ] && [ "${POLLY}" != enabled ]; then
+    echo "error: kernel build failed with no extra patches or Polly to remove"; exit 1
+  fi
+  echo "::warning title=Kernel fell back to unpatched::the build with the extra patches failed; rebuilding without them"
+  for name in $(tr ' ' '\n' <<< "${APPLIED_PATCHES}" | tac); do
+    patch -p1 -R --fuzz=0 -s < "/work/patches/${name}" || { echo "error: could not reverse ${name}"; exit 1; }
+  done
+  SKIPPED_PATCHES="${SKIPPED_PATCHES:+$SKIPPED_PATCHES }${APPLIED_PATCHES}"
+  APPLIED_PATCHES=""
+  CPU_CFLAGS="${CPU_FLAGS[*]}"
+  POLLY=dropped-after-failed-build
+  BUILD_FALLBACK=unpatched
+  build_debs
+fi
 
 msg "verifying cpu target"
 # Read the flags an object was really compiled with, not what was asked for: the last -march
@@ -471,6 +494,7 @@ POWER_LIMITS=bios-owned-mtp80w-cap
 PLATFORM_PROFILE=set-by-updater
 USB_AUTOSUSPEND=disabled
 APPLIED_PATCHES="${APPLIED_PATCHES}"
+BUILD_FALLBACK=${BUILD_FALLBACK}
 SKIPPED_PATCHES="${SKIPPED_PATCHES}"
 MANIFEST
 

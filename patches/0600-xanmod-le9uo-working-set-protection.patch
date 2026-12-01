@@ -6,7 +6,7 @@ Subject: [PATCH] mm: Add working set protection for anon and clean file pages
 sysctl vm.workingset_protection=1 by default.
 
 Signed-off-by: Alexandre Frade <kernel@xanmod.org>
-Rebased onto CachyOS 7.3.6 for nuc16pro: get_type_to_scan() context differs (pv not zero-initialised).
+Rebased onto CachyOS 7.3.7 for nuc16pro: mm.h context (DEFAULT_MAX_MAP_COUNT is USHRT_MAX here), get_type_to_scan() context, and the shrink_one() hunk placed after the pgdat and memcg declarations.
 ---
 diff --git a/Documentation/admin-guide/sysctl/vm.rst b/Documentation/admin-guide/sysctl/vm.rst
 index 5b318d1..900f5ee 100644
@@ -256,7 +256,7 @@ index e31eb56..0e1d47a 100644
  
  static int __init init_vm_util_sysctls(void)
 diff --git a/mm/vmscan.c b/mm/vmscan.c
-index a5bf331..eca134b 100644
+index a5bf331..99cdb07 100644
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
 @@ -148,6 +148,15 @@ struct scan_control {
@@ -463,19 +463,19 @@ index a5bf331..eca134b 100644
  
  	for_each_evictable_type(i, swappiness) {
  		int scanned;
-@@ -5114,6 +5253,12 @@ static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
- static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
- {
- 	bool need_rotate;
+@@ -5119,6 +5258,12 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
+ 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
+ 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
+ 
 +	prepare_workingset_protection(pgdat, sc);
 +
 +	if (sysctl_workingset_protection && sc->clean_below_min &&
 +			!can_reclaim_anon_pages(memcg, pgdat->node_id, sc))
 +		return 0;
 +
- 	unsigned long scanned = sc->nr_scanned;
- 	unsigned long reclaimed = sc->nr_reclaimed;
- 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
+ 	/*
+ 	 * For kswapd, mem_cgroup_calculate_protection() has already
+ 	 * been called during the top-down cgroup traversal.
 @@ -6284,6 +6429,8 @@ again:
  
  	prepare_scan_control(pgdat, sc);
