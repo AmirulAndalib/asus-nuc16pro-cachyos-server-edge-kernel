@@ -121,14 +121,39 @@ profile_servermax() {
     done
     sysctl -qw vm.swappiness=10 vm.vfs_cache_pressure=50 \
                vm.dirty_background_ratio=5 vm.dirty_ratio=20 \
-               net.ipv4.tcp_congestion_control=bbr net.core.default_qdisc=fq \
+               net.core.default_qdisc=fq \
                net.core.netdev_max_backlog=16384 \
                net.ipv4.tcp_slow_start_after_idle=1 \
                net.ipv4.tcp_notsent_lowat=4294967295 2>/dev/null
+    # bbr3 on kernels that have it (the shipped default), bbr (v1) on older ones.
+    sysctl -qw net.ipv4.tcp_congestion_control=bbr3 2>/dev/null ||
+      sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null
+    systemctl stop scx-bench 2>/dev/null   # a scheduler started by profile_scx
     systemctl restart scx_loader 2>/dev/null
   '
   sleep 4   # scx_loader needs a moment to attach scx_flash before benchmarking
 }
+
+# Whole-scheduler comparison: servermax tuning, with scx_loader stopped and another sched_ext
+# scheduler run with its own defaults in a transient unit (scx-bench). scx_flash stays on the
+# shipped scx_loader Server-mode config. profile_servermax stops scx-bench and restarts the
+# loader, so the exit trap always lands back on scx_flash.
+profile_scx() {  # profile_scx <scheduler binary>
+  profile_servermax
+  apply_root "
+    systemctl stop scx_loader 2>/dev/null
+    sleep 2
+    systemd-run --quiet --unit=scx-bench --collect $(command -v "$1" || echo "/usr/local/bin/$1")
+  "
+  sleep 5
+  local ops; ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
+  case "$ops" in "${1#scx_}"*) ;; *) echo "   $1 did not attach (ops='$ops')" >&2 ;; esac
+}
+profile_flash()    { profile_servermax; }
+profile_lavd()     { profile_scx scx_lavd; }
+profile_bpfland()  { profile_scx scx_bpfland; }
+profile_p2dq()     { profile_scx scx_p2dq; }
+profile_beerland() { profile_scx scx_beerland; }
 
 profile_ultimate() {
   apply_root '
@@ -143,7 +168,7 @@ profile_ultimate() {
     done
     sysctl -qw vm.swappiness=10 vm.vfs_cache_pressure=50 \
                vm.dirty_background_ratio=5 vm.dirty_ratio=20 \
-               net.ipv4.tcp_congestion_control=bbr net.core.default_qdisc=fq \
+               net.core.default_qdisc=fq \
                net.core.netdev_max_backlog=16384 \
                net.ipv4.tcp_slow_start_after_idle=0 \
                net.ipv4.tcp_notsent_lowat=131072 2>/dev/null
@@ -161,7 +186,7 @@ verify_servermax() {
   local sch; sch=$(sed -n 's/.*\[\([a-z-]*\)\].*/\1/p' /sys/block/nvme0n1/queue/scheduler 2>/dev/null)
   [ "$sch" = adios ] || { echo "   nvme0n1 sched is '$sch' not adios"; ok=1; }
   [ "$(sysctl -n vm.swappiness 2>/dev/null)" = 10 ] || { echo "   swappiness not 10"; ok=1; }
-  [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" = bbr ] || { echo "   cc not bbr"; ok=1; }
+  case "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" in bbr|bbr3) ;; *) echo "   cc not bbr/bbr3"; ok=1 ;; esac
   # /sys/module/zswap/parameters/compressor holds a bare value with NO brackets, unlike
   # the sysfs files above it. A bracket-extracting sed returns empty here and made this
   # verify report a false failure while the box was in fact correctly restored.
@@ -267,10 +292,12 @@ run_bench() { # run_bench <name> <fn> <higher_better>
 
   # verdict for the candidate profile against the base one, the only decision a round makes.
   # Medians/spreads computed in shell, not awk: mawk (Ubuntu default) has no asort().
-  local sm um ssp usp
-  sm=$(median  < "$RESULTS/$name.$BASE_PROFILE"); um=$(median  < "$RESULTS/$name.$CAND_PROFILE")
-  ssp=$(spread < "$RESULTS/$name.$BASE_PROFILE"); usp=$(spread < "$RESULTS/$name.$CAND_PROFILE")
-  awk -v sm="$sm" -v um="$um" -v ssp="$ssp" -v usp="$usp" -v np="$NOISE_PCT" -v hb="$hb" -v bp="$BASE_PROFILE" -v cp="$CAND_PROFILE" 'BEGIN{
+  # CAND_PROFILE may name several candidates; each gets its own verdict against the base.
+  local sm um ssp usp cand
+  for cand in ${CAND_PROFILE}; do
+  sm=$(median  < "$RESULTS/$name.$BASE_PROFILE"); um=$(median  < "$RESULTS/$name.$cand")
+  ssp=$(spread < "$RESULTS/$name.$BASE_PROFILE"); usp=$(spread < "$RESULTS/$name.$cand")
+  awk -v sm="$sm" -v um="$um" -v ssp="$ssp" -v usp="$usp" -v np="$NOISE_PCT" -v hb="$hb" -v bp="$BASE_PROFILE" -v cp="$cand" 'BEGIN{
       if(sm==0||um==0){print "  VERDICT: INVALID (a run returned 0)"; exit}
       fs=ssp/sm*100; fu=usp/um*100; floor=(fs>fu?fs:fu);
       d=(um-sm)/sm*100; if(hb==0) d=-d; ad=(d<0?-d:d);
@@ -280,6 +307,7 @@ run_bench() { # run_bench <name> <fn> <higher_better>
       else if(d>0)      printf "%s WINS, ship if reproducible\n", toupper(cp);
       else              printf "REGRESSION, keep %s\n", bp;
   }'
+  done
   echo
 }
 
@@ -307,13 +335,21 @@ main() {
               PROFILES="zstd lz4"; BASE_PROFILE="zstd"; CAND_PROFILE="lz4"
               run_bench zswap-compressor bench_mem 1 ;;
     mem)      run_bench mem bench_mem 1 ;;
+    scheds)   # scx_flash (shipped) against the other sched_ext schedulers, same tuning otherwise
+              PROFILES="flash lavd bpfland p2dq beerland"; BASE_PROFILE="flash"
+              CAND_PROFILE="lavd bpfland p2dq beerland"
+              run_bench cpu bench_cpu 1
+              run_bench ctxswitch bench_switch 1
+              run_bench fork bench_fork 1
+              run_bench net bench_net 1
+              run_bench disk bench_disk 1 ;;
     disk)     run_bench disk bench_disk 1 ;;
     all)      run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"
