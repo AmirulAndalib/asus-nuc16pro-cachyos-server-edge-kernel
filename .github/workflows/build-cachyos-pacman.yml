@@ -57,7 +57,9 @@ jobs:
         run: |
           set -euo pipefail
           # ThinLTO linking and pahole's BTF pass spike past the runner's RAM; see the Ubuntu build.
-          if [ -z "$(swapon --show=NAME --noheadings)" ]; then
+          # Hosted runners now ship a 3G /swapfile, so "no swap at all" no longer
+          # means "too little swap": count the total instead.
+          if [ "$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)" -lt $((24 * 1024 * 1024)) ]; then
             sudo fallocate -l 32G /mnt/swapfile-cachyos || sudo dd if=/dev/zero of=/mnt/swapfile-cachyos bs=1M count=32768 status=none
             sudo chmod 600 /mnt/swapfile-cachyos
             sudo mkswap /mnt/swapfile-cachyos
@@ -80,6 +82,17 @@ jobs:
             cat dist/BUILD_MANIFEST
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          # pahole fails BTF with no message of its own when the OOM killer takes it,
+          # so the host kernel log is the only place that says why.
+          free -h || true
+          swapon --show || true
+          { sudo dmesg 2>/dev/null || true; } \
+            | grep -iE 'out of memory|killed process|oom-kill' | tail -40 || true
+          df -h / || true
 
       - name: Boot test (QEMU/KVM)
         run: |
