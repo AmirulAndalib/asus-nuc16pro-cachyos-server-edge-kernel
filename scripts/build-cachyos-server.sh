@@ -282,6 +282,12 @@ X86_LEVEL="$(sed -n 's/^CONFIG_X86_64_VERSION=//p' .config)"
 [ "${X86_LEVEL:-}" = 3 ] || echo "warn: CONFIG_X86_64_VERSION is '${X86_LEVEL:-unset}', expected 3 (KCFLAGS still sets the Panther Lake target)"
 
 _check_ym  CONFIG_TCP_CONG_BBR
+# Performance options merged from XanMod, CachyOS and zen: reported, never fatal.
+for opt in CONFIG_TCP_CONG_BBR3 CONFIG_DEFAULT_BBR3 CONFIG_DEFAULT_FQ CONFIG_MQ_IOSCHED_ADIOS \
+           CONFIG_RCU_EXP_KTHREAD; do
+  _warn_ym "$opt"
+done
+grep -E '^CONFIG_DEFAULT_(TCP_CONG|NET_SCH)=' .config
 _check_ym  CONFIG_IWLWIFI
 _check_ym  CONFIG_IWLMVM
 _check_ym  CONFIG_OVERLAY_FS
