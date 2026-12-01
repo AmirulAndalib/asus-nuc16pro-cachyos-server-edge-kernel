@@ -424,6 +424,9 @@ jobs:
           - LTO: \`${LTO}\`
           - Optimisation level: \`-${OPT_LEVEL}\`
           - CPU target: \`${CPU_TARGET}\` (\`${CPU_CFLAGS}\`, read back from the compiled objects), Kconfig floor \`${KCONFIG_CPU_FLOOR}\`
+          - Polly loop optimiser: \`${POLLY:-absent}\`
+          - Extra patches applied: \`${APPLIED_PATCHES:-none}\`
+          - Extra patches skipped (no longer apply, need a rebase): \`${SKIPPED_PATCHES:-none}\`
           - Timer frequency: \`${TIMER_HZ} Hz\`
           - Preemption model: \`${PREEMPT}\`
           - THP: \`${THP}\`

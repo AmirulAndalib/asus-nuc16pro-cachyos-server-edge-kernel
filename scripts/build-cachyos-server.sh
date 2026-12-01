@@ -200,14 +200,25 @@ fi
 [ "$PATCH_FAIL" -ne 0 ] && echo "warn: partial patchset - continuing"
 
 msg "applying custom patches"
-# Fail-hard: any patch that does not apply cleanly aborts the build.
-# patches/*.patch are applied in version-sort order after the CachyOS patchset.
+# patches/*.patch are applied in version-sort order after the CachyOS patchset, at fuzz 0.
+# They are performance patches, so one that no longer applies is skipped, not fatal: a stable
+# point release that shifts a context line must not hold back a security kernel on a box that
+# faces the internet. A dry run first means a skipped patch never leaves half its hunks behind.
+# Skips are warned in the CI log and recorded in BUILD_MANIFEST and the release notes.
+SKIPPED_PATCHES=""
+APPLIED_PATCHES=""
 while IFS= read -r -d '' patch_file; do
   name="$(basename "$patch_file")"
-  echo "  -> $name"
-  patch -p1 --forward --fuzz=0 < "$patch_file"
+  if patch -p1 --forward --fuzz=0 --dry-run -s < "$patch_file" >/dev/null 2>&1; then
+    echo "  -> $name"
+    patch -p1 --forward --fuzz=0 -s < "$patch_file"
+    APPLIED_PATCHES="${APPLIED_PATCHES:+$APPLIED_PATCHES }$name"
+  else
+    echo "::warning title=Patch skipped::$name does not apply to this kernel; rebase it"
+    SKIPPED_PATCHES="${SKIPPED_PATCHES:+$SKIPPED_PATCHES }$name"
+  fi
 done < <(find /work/patches -maxdepth 1 -name '*.patch' -type f -print0 | sort -zV)
-echo "custom patches: done"
+echo "custom patches: done (skipped: ${SKIPPED_PATCHES:-none})"
 
 msg "base config"
 if [ ! -f "$PKGBUILD_DIR/config" ]; then
@@ -361,6 +372,21 @@ echo "cpu flags: ${CPU_CFLAGS}"
 # Fail before a multi-hour build if this clang does not know one of the flags.
 clang "${CPU_FLAGS[@]}" -Werror=unused-command-line-argument -E -x c /dev/null -o /dev/null
 
+# LLVM Polly polyhedral loop optimiser, the flag set XanMod builds its kernels with. It only
+# exists in a clang built with Polly, so it is probed by compiling a real loop; a clang without
+# it leaves the build exactly as before (POLLY=absent in BUILD_MANIFEST).
+POLLY_FLAGS=(-mllvm -polly -mllvm -polly-ast-use-context -mllvm -polly-invariant-load-hoisting
+             -mllvm -polly-loopfusion-greedy -mllvm -polly-run-inliner
+             -mllvm -polly-vectorizer=stripmine -mllvm -polly-run-dce)
+if printf 'void f(int *a,int n){for(int i=0;i<n;i++)a[i]+=i;}\n' |
+     clang -O3 "${POLLY_FLAGS[@]}" -Werror=unused-command-line-argument -x c -c - -o /dev/null 2>/dev/null; then
+  POLLY=enabled
+  CPU_CFLAGS="${CPU_CFLAGS} ${POLLY_FLAGS[*]}"
+else
+  POLLY=absent
+fi
+echo "polly: ${POLLY}"
+
 # ARCH=x86_64         - explicit target (matches KBUILD_DEBARCH, prevents ambiguity)
 # LLVM=1 LLVM_IAS=1   - full LLVM toolchain (clang + lld + llvm-ar etc.)
 # CC                  - ccache wraps clang transparently; no cross target needed
@@ -413,6 +439,7 @@ SCHEDULER=eevdf-base
 SCHED_EXT=compiled-in-schedulers-loaded-from-userspace
 CPU_TARGET=${CPU_TARGET:-unknown}
 CPU_CFLAGS="${CPU_CFLAGS}"
+POLLY=${POLLY}
 KCONFIG_CPU_FLOOR=x86-64-v${X86_LEVEL:-unset}
 OPT_LEVEL=${OPT_LEVEL}
 TIMER_HZ=100
@@ -436,6 +463,8 @@ WIFI=iwlwifi-be211-wifi7
 POWER_LIMITS=bios-owned-mtp80w-cap
 PLATFORM_PROFILE=set-by-updater
 USB_AUTOSUSPEND=disabled
+APPLIED_PATCHES="${APPLIED_PATCHES}"
+SKIPPED_PATCHES="${SKIPPED_PATCHES}"
 MANIFEST
 
 cat BUILD_MANIFEST

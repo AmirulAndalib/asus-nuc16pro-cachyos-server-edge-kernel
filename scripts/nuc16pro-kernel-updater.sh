@@ -326,9 +326,10 @@ MODPROBE_WIFI
 
 # server sysctl tuning
 install -Dm644 /dev/stdin /etc/sysctl.d/99-nuc16pro-servermax.conf <<'SYSCTL'
-# TCP: BBR + FQ
+# TCP: BBRv3 + FQ. The kernel already defaults to bbr3; this line keeps it explicit. The leading
+# "-" lets systemd-sysctl skip it quietly on an older kernel that has only bbr (v1).
 net.core.default_qdisc             = fq
-net.ipv4.tcp_congestion_control    = bbr
+-net.ipv4.tcp_congestion_control   = bbr3
 net.ipv4.tcp_fastopen              = 3
 
 # large socket buffers (Plex, LAN transfers, Docker)
@@ -363,8 +364,8 @@ SYSCTL
 # I/O scheduler: ADIOS for SSDs/NVMe, BFQ for spinning disks
 install -Dm644 /dev/stdin /etc/udev/rules.d/60-nuc16pro-ioschedulers.rules <<'UDEV'
 ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
-ACTION=="add|change", KERNEL=="sd[a-z]|mmcblk[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios"
-ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios"
+ACTION=="add|change", KERNEL=="sd[a-z]|mmcblk[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios", ATTR{queue/rq_affinity}="2"
+ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios", ATTR{queue/rq_affinity}="2"
 UDEV
 
 # adios is built as a module (CONFIG_MQ_IOSCHED_ADIOS=m) and, unlike bfq, its module has no
