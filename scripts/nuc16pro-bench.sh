@@ -153,6 +153,9 @@ profile_bpfland()  { profile_scx scx_bpfland; }
 profile_p2dq()     { profile_scx scx_p2dq; }
 profile_beerland() { profile_scx scx_beerland; }
 profile_cosmos()   { profile_scx scx_cosmos; }
+profile_rusty()    { profile_scx scx_rusty; }
+profile_cake()     { profile_scx scx_cake; }
+profile_pandemonium() { profile_scx scx_pandemonium; }
 
 profile_ultimate() {
   apply_root '
@@ -335,8 +338,8 @@ main() {
               run_bench zswap-compressor bench_mem 1 ;;
     mem)      run_bench mem bench_mem 1 ;;
     scheds)   # scx_flash (shipped) against the other sched_ext schedulers, same tuning otherwise
-              PROFILES="flash cosmos lavd bpfland p2dq"; BASE_PROFILE="flash"
-              CAND_PROFILE="cosmos lavd bpfland p2dq"
+              PROFILES="flash cosmos lavd bpfland p2dq rusty cake pandemonium"; BASE_PROFILE="flash"
+              CAND_PROFILE="cosmos lavd bpfland p2dq rusty cake pandemonium"
               run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1

@@ -514,7 +514,7 @@ install_scx_from_release() {
   rm -rf "$scx_work"
   mkdir -p "$scx_work"
 
-  jq -r '.assets[] | select(.name | test("^(scx_cosmos|scx_flash|scx_bpfland|scx_p2dq|scx_rusty|scx_beerland|scx_lavd|scx_loader|scxctl|scx_loader[.]service|org[.]scx[.]Loader[.]service|org[.]scx[.]Loader[.]conf|org[.]scx[.]Loader[.]policy|SHA256SUMS|BUILD_MANIFEST)$")) | .browser_download_url' \
+  jq -r '.assets[] | select(.name | test("^(scx_cosmos|scx_cake|scx_pandemonium|scx_flash|scx_bpfland|scx_p2dq|scx_rusty|scx_beerland|scx_lavd|scx_loader|scxctl|scx_loader[.]service|org[.]scx[.]Loader[.]service|org[.]scx[.]Loader[.]conf|org[.]scx[.]Loader[.]policy|SHA256SUMS|BUILD_MANIFEST)$")) | .browser_download_url' \
     "$scx_json" > "$scx_work/urls.txt"
 
   grep -q 'SHA256SUMS' "$scx_work/urls.txt" || { echo "error: no SHA256SUMS asset in $scx_tag"; return 1; }
@@ -536,7 +536,7 @@ install_scx_from_release() {
     # is built from an scx tag after their upstream removal, so each is installed if present.
     # At least one scheduler must be there, or the release is broken.
     n=0
-    for b in scx_cosmos scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd; do
+    for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd; do
       [ -f "$b" ] || { echo "  note: $b not in $scx_tag assets"; continue; }
       install -Dm755 "$b" "/usr/local/bin/$b"
       n=$((n + 1))
@@ -569,7 +569,7 @@ SCX_UPDATED=0
 install_scx_from_release || echo "warn: scx install/update failed, existing binaries (if any) kept"
 
 msg "scx binaries"
-for b in scx_cosmos scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd scx_loader scxctl; do
+for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd scx_loader scxctl; do
   if command -v "$b" >/dev/null 2>&1; then
     echo "  found:   $b -> $(command -v "$b")"
   else
