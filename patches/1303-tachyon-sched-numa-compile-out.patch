@@ -1,0 +1,29 @@
+From c2f2975c421a7d33400f3821a50027476f1ea595 Mon Sep 17 00:00:00 2001
+From: Sultan Alsawaf <sultan@kerneltoast.com>
+Date: Sat, 25 Apr 2026 14:01:15 +0300
+Subject: [PATCH] sched/fair: Compile out NUMA code entirely when NUMA is
+ disabled
+
+Scheduler code is very hot and every little optimization counts. Instead
+of constantly checking sched_numa_balancing from task_tick_fair() when NUMA
+is disabled, compile it out.
+
+Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
+---
+ kernel/sched/fair.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 2b95731b7a56..eef27503f361 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -14863,7 +14863,8 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
+ 	if (queued)
+ 		return;
+ 
+-	if (static_branch_unlikely(&sched_numa_balancing))
++	if (IS_ENABLED(CONFIG_NUMA_BALANCING) &&
++	    static_branch_unlikely(&sched_numa_balancing))
+ 		task_tick_numa(rq, curr);
+ 
+ 	task_tick_cache(rq, curr);

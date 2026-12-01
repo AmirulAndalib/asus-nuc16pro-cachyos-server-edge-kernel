@@ -200,14 +200,25 @@ fi
 [ "$PATCH_FAIL" -ne 0 ] && echo "warn: partial patchset - continuing"
 
 msg "applying custom patches"
-# Fail-hard: any patch that does not apply cleanly aborts the build.
-# patches/*.patch are applied in version-sort order after the CachyOS patchset.
+# patches/*.patch are applied in version-sort order after the CachyOS patchset, at fuzz 0.
+# They are performance patches, so one that no longer applies is skipped, not fatal: a stable
+# point release that shifts a context line must not hold back a security kernel on a box that
+# faces the internet. A dry run first means a skipped patch never leaves half its hunks behind.
+# Skips are warned in the CI log and recorded in BUILD_MANIFEST and the release notes.
+SKIPPED_PATCHES=""
+APPLIED_PATCHES=""
 while IFS= read -r -d '' patch_file; do
   name="$(basename "$patch_file")"
-  echo "  -> $name"
-  patch -p1 --forward --fuzz=0 < "$patch_file"
+  if patch -p1 --forward --fuzz=0 --dry-run -s < "$patch_file" >/dev/null 2>&1; then
+    echo "  -> $name"
+    patch -p1 --forward --fuzz=0 -s < "$patch_file"
+    APPLIED_PATCHES="${APPLIED_PATCHES:+$APPLIED_PATCHES }$name"
+  else
+    echo "::warning title=Patch skipped::$name does not apply to this kernel; rebase it"
+    SKIPPED_PATCHES="${SKIPPED_PATCHES:+$SKIPPED_PATCHES }$name"
+  fi
 done < <(find /work/patches -maxdepth 1 -name '*.patch' -type f -print0 | sort -zV)
-echo "custom patches: done"
+echo "custom patches: done (skipped: ${SKIPPED_PATCHES:-none})"
 
 msg "base config"
 if [ ! -f "$PKGBUILD_DIR/config" ]; then
@@ -271,6 +282,13 @@ X86_LEVEL="$(sed -n 's/^CONFIG_X86_64_VERSION=//p' .config)"
 [ "${X86_LEVEL:-}" = 3 ] || echo "warn: CONFIG_X86_64_VERSION is '${X86_LEVEL:-unset}', expected 3 (KCFLAGS still sets the Panther Lake target)"
 
 _check_ym  CONFIG_TCP_CONG_BBR
+# Performance options merged from XanMod, CachyOS and zen: reported, never fatal.
+for opt in CONFIG_TCP_CONG_BBR3 CONFIG_DEFAULT_BBR3 CONFIG_DEFAULT_FQ CONFIG_MQ_IOSCHED_ADIOS \
+           CONFIG_RCU_EXP_KTHREAD; do
+  _warn_ym "$opt"
+done
+grep -E '^CONFIG_DEFAULT_(TCP_CONG|NET_SCH)=' .config
+grep -qE '^CONFIG_NUMA=y' .config && echo "warn: CONFIG_NUMA still enabled (a dependency selects it)"
 _check_ym  CONFIG_IWLWIFI
 _check_ym  CONFIG_IWLMVM
 _check_ym  CONFIG_OVERLAY_FS
@@ -361,19 +379,57 @@ echo "cpu flags: ${CPU_CFLAGS}"
 # Fail before a multi-hour build if this clang does not know one of the flags.
 clang "${CPU_FLAGS[@]}" -Werror=unused-command-line-argument -E -x c /dev/null -o /dev/null
 
+# LLVM Polly polyhedral loop optimiser, the flag set XanMod builds its kernels with. It only
+# exists in a clang built with Polly, so it is probed by compiling a real loop; a clang without
+# it leaves the build exactly as before (POLLY=absent in BUILD_MANIFEST).
+POLLY_FLAGS=(-mllvm -polly -mllvm -polly-ast-use-context -mllvm -polly-invariant-load-hoisting
+             -mllvm -polly-loopfusion-greedy -mllvm -polly-run-inliner
+             -mllvm -polly-vectorizer=stripmine -mllvm -polly-run-dce)
+if printf 'void f(int *a,int n){for(int i=0;i<n;i++)a[i]+=i;}\n' |
+     clang -O3 "${POLLY_FLAGS[@]}" -Werror=unused-command-line-argument -x c -c - -o /dev/null 2>/dev/null; then
+  POLLY=enabled
+  CPU_CFLAGS="${CPU_CFLAGS} ${POLLY_FLAGS[*]}"
+else
+  POLLY=absent
+fi
+echo "polly: ${POLLY}"
+
 # ARCH=x86_64         - explicit target (matches KBUILD_DEBARCH, prevents ambiguity)
 # LLVM=1 LLVM_IAS=1   - full LLVM toolchain (clang + lld + llvm-ar etc.)
 # CC                  - ccache wraps clang transparently; no cross target needed
 # KCFLAGS             - the Panther Lake code generation flags above
 # KBUILD_DEBARCH=amd64 - ensures amd64-tagged debs on the native x86-64 host
-make ARCH=x86_64 LLVM=1 LLVM_IAS=1 \
-  CC="ccache clang" \
-  KCFLAGS="${CPU_CFLAGS}" \
-  KBUILD_DEBARCH=amd64 \
-  KDEB_PKGVERSION="${KVER}-${PKGREL}-cachyos" \
-  KBUILD_BUILD_USER=github \
-  KBUILD_BUILD_HOST=actions \
-  -j"${JOBS}" bindeb-pkg
+build_debs() {
+  make ARCH=x86_64 LLVM=1 LLVM_IAS=1 \
+    CC="ccache clang" \
+    KCFLAGS="${CPU_CFLAGS}" \
+    KBUILD_DEBARCH=amd64 \
+    KDEB_PKGVERSION="${KVER}-${PKGREL}-cachyos" \
+    KBUILD_BUILD_USER=github \
+    KBUILD_BUILD_HOST=actions \
+    -j"${JOBS}" bindeb-pkg
+}
+
+# A patch can apply cleanly and still fail to compile against a newer point release. The extra
+# patches and Polly are performance work; they must never stop a security kernel from shipping.
+# If the full build fails, reverse the extra patches, drop Polly and build the plain CachyOS
+# kernel with the same config, and say so in the manifest and the release notes.
+BUILD_FALLBACK=none
+if ! build_debs; then
+  if [ -z "${APPLIED_PATCHES}" ] && [ "${POLLY}" != enabled ]; then
+    echo "error: kernel build failed with no extra patches or Polly to remove"; exit 1
+  fi
+  echo "::warning title=Kernel fell back to unpatched::the build with the extra patches failed; rebuilding without them"
+  for name in $(tr ' ' '\n' <<< "${APPLIED_PATCHES}" | tac); do
+    patch -p1 -R --fuzz=0 -s < "/work/patches/${name}" || { echo "error: could not reverse ${name}"; exit 1; }
+  done
+  SKIPPED_PATCHES="${SKIPPED_PATCHES:+$SKIPPED_PATCHES }${APPLIED_PATCHES}"
+  APPLIED_PATCHES=""
+  CPU_CFLAGS="${CPU_FLAGS[*]}"
+  POLLY=dropped-after-failed-build
+  BUILD_FALLBACK=unpatched
+  build_debs
+fi
 
 msg "verifying cpu target"
 # Read the flags an object was really compiled with, not what was asked for: the last -march
@@ -413,6 +469,7 @@ SCHEDULER=eevdf-base
 SCHED_EXT=compiled-in-schedulers-loaded-from-userspace
 CPU_TARGET=${CPU_TARGET:-unknown}
 CPU_CFLAGS="${CPU_CFLAGS}"
+POLLY=${POLLY}
 KCONFIG_CPU_FLOOR=x86-64-v${X86_LEVEL:-unset}
 OPT_LEVEL=${OPT_LEVEL}
 TIMER_HZ=100
@@ -436,6 +493,9 @@ WIFI=iwlwifi-be211-wifi7
 POWER_LIMITS=bios-owned-mtp80w-cap
 PLATFORM_PROFILE=set-by-updater
 USB_AUTOSUSPEND=disabled
+APPLIED_PATCHES="${APPLIED_PATCHES}"
+BUILD_FALLBACK=${BUILD_FALLBACK}
+SKIPPED_PATCHES="${SKIPPED_PATCHES}"
 MANIFEST
 
 cat BUILD_MANIFEST

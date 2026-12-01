@@ -133,7 +133,10 @@ hdr "writing style"
 # Every tracked file, not only markdown: the rule covers comments, unit descriptions and
 # workflow text as much as prose. -I skips binaries. The needle is spelled as its UTF-8
 # bytes (U+2014) so this file does not match itself.
-em="$(git ls-files -z 2>/dev/null | xargs -0 grep -Il $'\xe2\x80\x94' 2>/dev/null | tr '\n' ' ' || true)"
+# patches/*.patch are vendored upstream work and must stay byte-identical to apply, so their
+# text is exempt; patches/README.md, which this repo writes, is still checked.
+em="$( { git ls-files -z 2>/dev/null; git ls-files -z --others --exclude-standard 2>/dev/null; } |
+      grep -zv '^patches/.*\.patch$' | xargs -0 grep -Il $'\xe2\x80\x94' 2>/dev/null | tr '\n' ' ' || true)"
 if [ -z "$em" ]; then pass "no em dashes in any tracked file"; else fail "em dashes present in: $em"; fi
 
 # ---------------------------------------------------------------- 7b. documented cmdline

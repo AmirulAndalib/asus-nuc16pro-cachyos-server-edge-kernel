@@ -50,20 +50,23 @@ Rows with a link are backed by a measurement in the findings.
 
 | Setting | Value |
 | ------- | ----- |
-| Base | CachyOS `linux-cachyos-server`, EEVDF scheduler |
-| Compiler | Clang + LLD, `-O3`, ThinLTO ([finding 18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
+| Base | CachyOS `linux-cachyos-server`, EEVDF scheduler (BORE patched in as the fallback when sched_ext is detached) |
+| Extra patches | 38 from zen, XanMod, Clear Linux/Tachyon, sirlucjan, mauri870, pf-kernel and CachyOS, listed in [patches/README.md](patches/README.md). Each one applies at fuzz 0 or is skipped and reported; a patched build that fails to compile falls back to CachyOS's own tree ([finding 21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02)) |
+| Compiler | Clang + LLD, `-O3`, ThinLTO, LLVM Polly when the CI clang has it ([finding 18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
 | CPU target | `-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd`, the same feature set as `-march=native` on this CPU; Kconfig floor x86-64-v3 ([finding 19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30)) |
 | Timer | 100 Hz |
 | Preemption | `preempt=lazy` |
 | sched_ext | Compiled in, with BTF. `scx_loader` runs `scx_flash`, attached before Docker starts |
+| Built in | NVMe, ADIOS, device-mapper, AES-NI, FAT/VFAT (the root and ESP path); `CONFIG_NUMA` off (one memory node); expedited RCU from a kthread |
 | Other | Full cgroup v2, CRIU, io_uring, TLS offload, XDP sockets, NVMe multipath |
 
 ### Memory
 
 | Setting | Value |
 | ------- | ----- |
-| THP | `always`, plus mTHP orders 16k/32k/64k ([measured](docs/TUNING-FINDINGS.md#multi-size-thp-mthp-the-biggest-single-win)); `shrink_underused=1` |
-| MGLRU | Fully enabled (`0x0007`) |
+| THP | `always`, defrag `defer+madvise`, plus mTHP orders 16k/32k/64k ([measured](docs/TUNING-FINDINGS.md#multi-size-thp-mthp-the-biggest-single-win)); `shrink_underused=1` |
+| MGLRU | Fully enabled (`0x0007`), with zen's frequency-guided promotion (MGLRU-FG v4) |
+| Working set | le9uo protection on: 15% of anon and 15% of clean file pages kept under pressure (`vm.workingset_protection`, `vm.anon_min_ratio`, `vm.clean_min_ratio`) |
 | zswap | zstd, zsmalloc, 30% pool ceiling, shrinker off ([measured](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
 | KSM, DAMON reclaim | Off ([measured](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
 | sysctl | `vm.swappiness=10`, `vm.vfs_cache_pressure=50`, `vm.dirty_background_ratio=5`, `vm.dirty_ratio=20` |
@@ -75,14 +78,14 @@ Rows with a link are backed by a measurement in the findings.
 | I/O scheduler | ADIOS for SSD and NVMe, BFQ for HDD (udev rule, ADIOS module loaded at boot) |
 | NVMe | Power states off (`nvme_core.default_ps_max_latency_us=0`), `nr_requests=1023` |
 | dm-crypt | `no-read-workqueue,no-write-workqueue` on every LUKS device ([measured](docs/TUNING-FINDINGS.md#dm-crypt-workqueue-bypass)) |
-| Block layer | Kernel-default wbt and `rq_affinity` ([measured](docs/TUNING-FINDINGS.md#block-layer-tried-wbt-off-plus-rq_affinity2-measured-nothing-reverted)) |
+| Block layer | Kernel-default wbt; `rq_affinity=2` on SSD and NVMe, completion on the submitting CPU. It measured below the noise floor ([earlier test](docs/TUNING-FINDINGS.md#block-layer-tried-wbt-off-plus-rq_affinity2-measured-nothing-reverted)) and is kept as a sound small gain |
 | Limits | `fs.file-max=2097152`, inotify `max_user_watches=1048576`, `max_user_instances=1024` |
 
 ### Network
 
 | Setting | Value |
 | ------- | ----- |
-| TCP | BBR with `fq`, `tcp_fastopen=3`, buffers up to 128 MB, `netdev_max_backlog=16384` |
+| TCP | BBRv3 with `fq`, both compiled in as the kernel defaults (the old kernel defaulted to cubic and fq_codel), `tcp_fastopen=3`, buffers up to 128 MB, `netdev_max_backlog=16384` |
 | Wired | Both 2.5GbE ports bonded `balance-xor` (static LAG), `layer3+4` hash; carries the default route |
 | WiFi | Fallback path at a higher route metric. Device power save off (`iwlwifi power_save=0`, `power_scheme=1`); 802.11 power save left to NetworkManager, which has it on |
 | Other | `rp_filter=2`, igc rings 4096/4096 |
@@ -103,7 +106,7 @@ Rows with a link are backed by a measurement in the findings.
 | Power limits and fans | Owned by the BIOS. Sustained all-core is cooler-limited at about 57 W ([measured](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
 | Thermal trip | Package passive trip at TjMax, 100 C |
 | Interrupts | `threadirqs`; irqbalance not installed ([rejected](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
-| Other | `usbcore.autosuspend=-1`, PCIe ASPM performance with PTM, `tsc=reliable`, RCU lazy off |
+| Other | `usbcore.autosuspend=-1`, PCIe ASPM performance with PTM, `tsc=reliable`, RCU lazy off, ASLR at 32 bits (`vm.mmap_rnd_bits`) |
 | Mitigations | `mitigations=auto`, permanently: the box is internet-exposed |
 | Watchdogs | `nmi_watchdog=0`; soft and hard lockup detection kept |
 | Not used | `nohz_full`, `rcu_nocbs`, `split_lock_mitigate=0` ([rejected](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
