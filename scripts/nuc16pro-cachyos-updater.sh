@@ -166,9 +166,10 @@ options iwlmvm power_scheme=1
 MODPROBE_WIFI
 
 install -Dm644 /dev/stdin /etc/sysctl.d/99-nuc16pro-servermax.conf <<'SYSCTL'
-# TCP: BBR + FQ
+# TCP: BBRv3 + FQ. The kernel already defaults to bbr3; this line keeps it explicit. The leading
+# "-" lets systemd-sysctl skip it quietly on an older kernel that has only bbr (v1).
 net.core.default_qdisc             = fq
-net.ipv4.tcp_congestion_control    = bbr
+-net.ipv4.tcp_congestion_control   = bbr3
 net.ipv4.tcp_fastopen              = 3
 
 # large socket buffers (Plex, LAN transfers, Docker)
@@ -187,6 +188,10 @@ vm.vfs_cache_pressure              = 50
 vm.dirty_background_ratio          = 5
 vm.dirty_ratio                     = 20
 
+# ASLR: the maximum 32 bits of mmap randomisation on x86-64 (the default is 28). Free hardening
+# for an internet-facing box; linux-tkg sets the same as its Kconfig default.
+vm.mmap_rnd_bits                   = 32
+
 # high-load limits
 fs.file-max                        = 2097152
 net.core.netdev_max_backlog        = 16384
@@ -202,8 +207,8 @@ SYSCTL
 
 install -Dm644 /dev/stdin /etc/udev/rules.d/60-nuc16pro-ioschedulers.rules <<'UDEV'
 ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
-ACTION=="add|change", KERNEL=="sd[a-z]|mmcblk[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios"
-ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios"
+ACTION=="add|change", KERNEL=="sd[a-z]|mmcblk[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios", ATTR{queue/rq_affinity}="2"
+ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios", ATTR{queue/rq_affinity}="2"
 UDEV
 
 install -Dm644 /dev/stdin /etc/modules-load.d/nuc16pro-adios.conf <<'MODLOAD'
@@ -363,6 +368,12 @@ RemainAfterExit=yes
 # fragmentation and another rung for the allocator to try and fail on. The PMD order keeps
 # "inherit" so it continues to follow the global enabled=always.
 ExecStart=/bin/sh -c 'for o in 16 32 64; do e=/sys/kernel/mm/transparent_hugepage/hugepages-$${o}kB/enabled; [ -w "$e" ] && echo always > "$e" || true; done; true'
+# THP defrag: defer+madvise (zen and linux-tkg default). A fault in an madvise region may
+# compact directly as before; every other fault that misses a huge page wakes kcompactd to
+# defragment in the background instead of falling straight back to small pages for good.
+# Measured before the change (2026-12-02, 23h uptime): thp_fault_alloc 225267 against
+# thp_fault_fallback 3007842, so most huge-page faults were falling back.
+ExecStart=/bin/sh -c '[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag || true'
 # Let the kernel reclaim THPs that are mostly zero-filled instead of pinning the memory.
 # Matters more once the mid orders are live, since there are simply more THPs around.
 ExecStart=/bin/sh -c '[ -w /sys/kernel/mm/transparent_hugepage/shrink_underused ] && echo 1 > /sys/kernel/mm/transparent_hugepage/shrink_underused || true'

@@ -37,19 +37,29 @@ sudo -u "$BUILD_USER" git clone -q --depth=1 "$CACHY_REPO" "$B/linux-cachyos"
 CACHY_COMMIT="$(sudo -u "$BUILD_USER" git -C "$B/linux-cachyos" rev-parse --short HEAD)"
 P="$B/linux-cachyos/$VARIANT"
 install -o "$BUILD_USER" -m 0644 "$WORK/config/servermax.config" "$P/servermax.config"
+# The extra patches (patches/*.patch, shared with the Ubuntu build) and the hook that applies
+# them inside prepare().
+install -d -o "$BUILD_USER" "$P/nuc16pro-patches"
+find "$WORK/patches" -maxdepth 1 -name '*.patch' -type f \
+  -exec install -o "$BUILD_USER" -m 0644 {} "$P/nuc16pro-patches/" \;
+install -o "$BUILD_USER" -m 0755 "$WORK/scripts/nuc16pro-apply-patches.sh" "$P/nuc16pro-apply-patches.sh"
 
 msg "adapting the PKGBUILD (commit $CACHY_COMMIT)"
 # Own package name, so it installs next to CachyOS's own kernels instead of replacing one.
 sed -i "s/^pkgbase=\"linux-\$_pkgsuffix\"$/pkgbase=\"$PKGBASE\"/" "$P/PKGBUILD"
 grep -q "^pkgbase=\"$PKGBASE\"$" "$P/PKGBUILD" || { echo "error: pkgbase line not found"; exit 1; }
-# Merge the servermax fragment at the end of prepare(), after CachyOS has applied its own knobs
-# and before the config is saved, so the fragment has the final word.
+# Apply the extra patches, then merge the servermax fragment, at the end of prepare(): after
+# CachyOS has applied its own patches and knobs and before the config is saved, so the fragment
+# has the final word and sees any Kconfig options the patches add.
 sed -i '/### Save configuration for later reuse/i\
+    echo "Applying the nuc16pro extra patches..."\
+    bash "$startdir/nuc16pro-apply-patches.sh" "$startdir/nuc16pro-patches" "$startdir/nuc16pro-patch-report"\
     echo "Merging the nuc16pro servermax fragment..."\
     scripts/kconfig/merge_config.sh -m .config "$startdir/servermax.config"\
     make "${BUILD_FLAGS[@]}" olddefconfig\
 ' "$P/PKGBUILD"
 grep -q 'nuc16pro servermax fragment' "$P/PKGBUILD" || { echo "error: prepare() hook not inserted"; exit 1; }
+grep -q 'nuc16pro-apply-patches.sh' "$P/PKGBUILD" || { echo "error: patch hook not inserted"; exit 1; }
 
 # The PKGBUILD's b2sums list matches its default sources. ThinLTO appends dkms-clang.patch, which
 # has no sum, and makepkg stops on the length mismatch. Pad with SKIP for exactly the appended
@@ -83,16 +93,51 @@ for k in "${KEYS[@]}"; do
     sudo -u "$BUILD_USER" gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "$k"
 done
 
+msg "polly"
+# LLVM Polly polyhedral loop optimiser, the flag set XanMod builds its kernels with, probed the
+# same way as in the Ubuntu build: a clang without it leaves the build exactly as before.
+POLLY_FLAGS=(-mllvm -polly -mllvm -polly-ast-use-context -mllvm -polly-invariant-load-hoisting
+             -mllvm -polly-loopfusion-greedy -mllvm -polly-run-inliner
+             -mllvm -polly-vectorizer=stripmine -mllvm -polly-run-dce)
+BASE_CFLAGS="$CPU_CFLAGS"
+if printf 'void f(int *a,int n){for(int i=0;i<n;i++)a[i]+=i;}\n' |
+     clang -O3 "${POLLY_FLAGS[@]}" -Werror=unused-command-line-argument -x c -c - -o /dev/null 2>/dev/null; then
+  POLLY=enabled
+  CPU_CFLAGS="${CPU_CFLAGS} ${POLLY_FLAGS[*]}"
+else
+  POLLY=absent
+fi
+echo "polly: ${POLLY}"
+
 msg "build"
 # _is_ci_build in the PKGBUILD switches to -Os and reduced debug info whenever CI or
 # GITHUB_RUN_ID is set; both are cleared so a CI build is the same -O3 kernel CachyOS ships.
 # KCFLAGS is read by the kernel Makefile after the arch -march, so it sets code generation.
 cd "$P"
-sudo -u "$BUILD_USER" env -u CI -u GITHUB_RUN_ID -u GITHUB_ACTIONS \
-  KCFLAGS="$CPU_CFLAGS" \
-  _cc_harder=yes _HZ_ticks=100 _preempt=lazy _hugepage=always _use_llvm_lto=thin \
-  _use_lto_suffix=no _processor_opt=GENERIC_V3 _cpusched=eevdf _build_debug=no \
-  makepkg -s --noconfirm --cleanbuild
+build_pkgs() {  # $1 = NUC16PRO_NO_PATCHES, $2 = KCFLAGS
+  sudo -u "$BUILD_USER" env -u CI -u GITHUB_RUN_ID -u GITHUB_ACTIONS \
+    NUC16PRO_NO_PATCHES="$1" KCFLAGS="$2" \
+    _cc_harder=yes _HZ_ticks=100 _preempt=lazy _hugepage=always _use_llvm_lto=thin \
+    _use_lto_suffix=no _processor_opt=GENERIC_V3 _cpusched=eevdf _build_debug=no \
+    makepkg -s --noconfirm --cleanbuild
+}
+# A patched build that fails falls back to CachyOS's own tree (no extra patches, no Polly), so a
+# patch that breaks on a new point release never blocks a security update.
+BUILD_FALLBACK=none
+if ! build_pkgs 0 "$CPU_CFLAGS"; then
+  # shellcheck disable=SC1091
+  . "$P/nuc16pro-patch-report" 2>/dev/null || APPLIED_PATCHES=""
+  if [ -z "${APPLIED_PATCHES:-}" ] && [ "$POLLY" != enabled ]; then
+    echo "error: the build failed with no extra patches or Polly to drop"; exit 1
+  fi
+  echo "::warning title=Kernel fell back to unpatched::the patched build failed; rebuilding without the extra patches and Polly"
+  CPU_CFLAGS="$BASE_CFLAGS"; POLLY=dropped-after-failed-build; BUILD_FALLBACK=unpatched
+  build_pkgs 1 "$CPU_CFLAGS"
+fi
+# shellcheck disable=SC1091
+. "$P/nuc16pro-patch-report"
+[ -n "$SKIPPED_PATCHES" ] && [ "$BUILD_FALLBACK" = none ] &&
+  echo "::warning title=Patches skipped::${SKIPPED_PATCHES} do not apply to this kernel; rebase them"
 
 msg "verifying what was built"
 SRC="$(find "$P/src" -maxdepth 1 -type d -name 'cachyos-*' | head -1)"
@@ -106,6 +151,14 @@ for want in CONFIG_LTO_CLANG_THIN=y CONFIG_HZ_100=y CONFIG_TRANSPARENT_HUGEPAGE_
 done
 [ "$OPT_LEVEL" = O3 ] || { echo "error: the kernel came out $OPT_LEVEL"; exit 1; }
 [ "$CPU_TARGET" = pantherlake ] || { echo "error: objects built for '$CPU_TARGET'"; exit 1; }
+# Options the fragment and patches set; a miss is reported, not fatal, so a renamed option in a
+# new CachyOS release does not block a security build.
+for want in CONFIG_TCP_CONG_BBR3=y CONFIG_DEFAULT_BBR3=y CONFIG_DEFAULT_FQ=y \
+            CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_RCU_EXP_KTHREAD=y; do
+  grep -qx "$want" "$CFG" || echo "::warning title=Config option missing::$want is not in the built config"
+done
+grep -q '^CONFIG_NUMA=y' "$CFG" && echo "::warning title=NUMA on::CONFIG_NUMA=y in the built config"
+grep -E '^CONFIG_DEFAULT_(TCP_CONG|NET_SCH)=' "$CFG" || true
 echo "opt=$OPT_LEVEL cpu=$CPU_TARGET hz=$HZ"
 
 msg "collecting"
@@ -128,6 +181,10 @@ KCONFIG_CPU_FLOOR=x86-64-v3
 OPT_LEVEL=${OPT_LEVEL}
 TIMER_HZ=${HZ}
 LTO=ThinLTO
+POLLY=${POLLY}
+APPLIED_PATCHES="${APPLIED_PATCHES}"
+SKIPPED_PATCHES="${SKIPPED_PATCHES}"
+BUILD_FALLBACK=${BUILD_FALLBACK}
 MANIFEST
 (cd "$DIST" && sha256sum ./*.pkg.tar.zst > SHA256SUMS)
 cat "$DIST/BUILD_MANIFEST" "$DIST/SHA256SUMS"
