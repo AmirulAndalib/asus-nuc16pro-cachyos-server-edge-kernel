@@ -94,6 +94,16 @@ jobs:
             | grep -iE 'out of memory|killed process|oom-kill' | tail -40 || true
           df -h / || true
 
+      - name: Upload the BTF inputs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: btf-debug
+          path: btf-debug/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: ignore
+
       - name: Boot test (QEMU/KVM)
         run: |
           set -euo pipefail

@@ -115,9 +115,11 @@ msg "build"
 # GITHUB_RUN_ID is set; both are cleared so a CI build is the same -O3 kernel CachyOS ships.
 # KCFLAGS is read by the kernel Makefile after the arch -march, so it sets code generation.
 cd "$P"
+# A failing BTF step leaves its inputs here (nuc16pro-trace-gen-btf.sh); the workflow uploads it.
+install -d -o "$BUILD_USER" "$WORK/btf-debug"
 build_pkgs() {  # $1 = NUC16PRO_NO_PATCHES, $2 = KCFLAGS
   sudo -u "$BUILD_USER" env -u CI -u GITHUB_RUN_ID -u GITHUB_ACTIONS \
-    NUC16PRO_NO_PATCHES="$1" KCFLAGS="$2" \
+    NUC16PRO_NO_PATCHES="$1" KCFLAGS="$2" NUC16PRO_BTF_DUMP="$WORK/btf-debug" \
     _cc_harder=yes _HZ_ticks=100 _preempt=lazy _hugepage=always _use_llvm_lto=thin \
     _use_lto_suffix=no _processor_opt=GENERIC_V3 _cpusched=eevdf _build_debug=no \
     makepkg -s --noconfirm --cleanbuild
