@@ -16,3 +16,5 @@ Dockerfile* text eol=lf
 *.list  text eol=lf
 # Kernel patches apply at fuzz 0 in a Linux container; a CRLF checkout breaks every hunk.
 *.patch text eol=lf
+# Run on the Oracle helper host as-is (kbci-gate, kbci-docker have no extension).
+oracle/kbuild-helper/** text eol=lf

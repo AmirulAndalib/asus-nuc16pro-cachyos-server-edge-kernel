@@ -7,9 +7,12 @@
 # on both the Ubuntu and the CachyOS toolchain, with and without the extra patches, and with
 # 34G of swap unused (so not the OOM killer).
 #
-# This adds tracing to gen-btf.sh: every command is echoed, a failure prints its exit status,
-# and if pahole's output exists resolve_btfids is run again with -v so its quiet error paths
-# speak. It only adds output; a build that passes produces the same kernel.
+# (The cause was BBR v1 and BBRv3 both built in: a duplicate kfunc set; see config/.)
+#
+# This adds a failure report to gen-btf.sh: a failure prints its exit status, and if pahole's
+# output exists resolve_btfids is run again with -vv so its quiet error paths speak. It only
+# adds output, and only on failure; a build that passes produces the same kernel. Set
+# NUC16PRO_BTF_XTRACE=1 to also echo every command (that is ~25 lines per module, ~6,600 modules).
 set -euo pipefail
 
 f="${1:-.}/scripts/gen-btf.sh"
@@ -19,8 +22,8 @@ grep -q '^set -e$' "$f" || { echo "::warning::gen-btf trace: no 'set -e' line in
 
 block="$(mktemp)"
 cat > "$block" <<'EOF'
-# nuc16pro-trace: name the command that fails instead of stopping without a word
-set -x
+# nuc16pro-trace: report a failure instead of stopping without a word
+[ "${NUC16PRO_BTF_XTRACE:-0}" = 1 ] && set -x
 nuc16pro_btf_exit() {
 	rc=$?
 	set +x

@@ -1,0 +1,45 @@
+#!/bin/sh
+# kbci-gate: the only thing the CI key can run on the Oracle host (authorized_keys forces it).
+#
+#   ping                 -> "pong"
+#   version              -> clang version inside kbuild-helper (the builder compares it)
+#   distccd --inetd ...  -> one distcc compile, inside kbuild-helper (distcc's ssh mode)
+#   cache-get <key>      -> tar stream of /srv/kbuild-cache/<key> on stdout
+#   cache-put <key>      -> tar stream on stdin merged into /srv/kbuild-cache/<key>, then trimmed
+#
+# Anything else is refused. Keys are short lowercase names; ccache and lld's ThinLTO cache are
+# content-addressed, so merging a newer upload over an older tree is safe.
+set -eu
+
+CACHE_ROOT=/srv/kbuild-cache
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+key_of() {
+  k="${1#* }"
+  case "$k" in
+    *[!a-z0-9.-]*|''|.*) echo "kbci-gate: bad cache key" >&2; exit 2 ;;
+  esac
+  [ "${#k}" -le 64 ] || { echo "kbci-gate: cache key too long" >&2; exit 2; }
+  printf '%s' "$k"
+}
+
+case "$cmd" in
+  ping)
+    echo pong ;;
+  version)
+    exec sudo -n /usr/local/sbin/kbci-docker version ;;
+  "distccd --inetd"|"distccd --inetd "*)
+    exec sudo -n /usr/local/sbin/kbci-docker distccd ;;
+  "cache-get "*)
+    k="$(key_of "$cmd")"
+    mkdir -p "$CACHE_ROOT/$k"
+    exec tar -C "$CACHE_ROOT/$k" -cf - . ;;
+  "cache-put "*)
+    k="$(key_of "$cmd")"
+    mkdir -p "$CACHE_ROOT/$k"
+    tar -C "$CACHE_ROOT/$k" --no-same-owner --no-same-permissions -xf -
+    exec sudo -n /usr/local/sbin/kbci-docker trim "$k" ;;
+  *)
+    echo "kbci-gate: command not allowed" >&2
+    exit 1 ;;
+esac

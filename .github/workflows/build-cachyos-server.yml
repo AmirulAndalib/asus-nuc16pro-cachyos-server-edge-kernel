@@ -219,16 +219,86 @@ jobs:
             exit 1
           fi
 
+      # The Oracle A1 helper (oracle/kbuild-helper, Ashburn): holds the full ccache and lld's
+      # ThinLTO cache, and compiles alongside this runner over distcc. Reached over plain ssh as
+      # the locked-down kbci user, whose key can only run the gate's fixed commands. Optional:
+      # without the secrets, or when the box does not answer, the build runs as before on this
+      # runner with the GitHub cache.
+      - name: Connect to the Oracle build helper
+        id: oracle
+        if: steps.preflight.outputs.skip != 'true'
+        env:
+          KBUILD_KEY: ${{ secrets.ORACLE_KBUILD_SSH_KEY }}
+          KBUILD_HOST: ${{ secrets.ORACLE_KBUILD_HOST }}
+          KBUILD_KNOWN_HOSTS: ${{ secrets.ORACLE_KBUILD_KNOWN_HOSTS }}
+        run: |
+          set -uo pipefail
+          if [ -z "$KBUILD_KEY" ] || [ -z "$KBUILD_HOST" ] || [ -z "$KBUILD_KNOWN_HOSTS" ]; then
+            echo "no Oracle helper secrets; building on this runner alone"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          d="$HOME/.kbuild-ssh"
+          install -d -m 700 "$d"
+          printf '%s\n' "$KBUILD_KEY" > "$d/id"
+          printf '%s\n' "$KBUILD_KNOWN_HOSTS" > "$d/known_hosts"
+          # One multiplexed connection carries every distcc job and the cache transfers.
+          # aes128-gcm runs on the AES units of both ends; the cache is already compressed.
+          cat > "$d/config" <<EOF
+          Host ora
+            HostName ${KBUILD_HOST}
+            User kbci
+            IdentityFile ~/.kbuild-ssh/id
+            IdentitiesOnly yes
+            UserKnownHostsFile ~/.kbuild-ssh/known_hosts
+            StrictHostKeyChecking yes
+            BatchMode yes
+            Ciphers aes128-gcm@openssh.com
+            Compression no
+            IPQoS throughput
+            ControlMaster auto
+            ControlPath ~/.kbuild-ssh/cm-%C
+            ControlPersist 900
+            ServerAliveInterval 30
+            ServerAliveCountMax 6
+            ConnectTimeout 15
+          EOF
+          chmod 600 "$d"/*
+          if [ "$(timeout 30 ssh -F "$d/config" ora ping 2>&1)" = pong ]; then
+            echo "Oracle helper: $(ssh -F "$d/config" ora version | head -1)"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Oracle helper unreachable::building on this runner alone"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pull the build cache from the Oracle helper
+        id: pull-cache
+        if: steps.preflight.outputs.skip != 'true' && steps.oracle.outputs.enabled == 'true'
+        run: |
+          set -uo pipefail
+          c="$HOME/.cache/kbuild"
+          mkdir -p "$c/ccache" "$c/thinlto"
+          start=$(date +%s)
+          if ssh -F "$HOME/.kbuild-ssh/config" ora cache-get ubuntu-x86-pantherlake | tar -C "$c" -xf -; then
+            echo "pulled $(du -sh "$c" | cut -f1) in $(( $(date +%s) - start ))s"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Cache pull failed::building with whatever arrived (cache is content-addressed)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+          # Everything newer than this marker is pushed back after the build.
+          touch "$HOME/.cache/kbuild-pulled"
+
       - name: Restore ccache
         id: restore-ccache
-        if: steps.preflight.outputs.skip != 'true'
+        if: steps.preflight.outputs.skip != 'true' && steps.oracle.outputs.enabled != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ~/.cache/ccache-cachyos
-          key: ccache-${{ runner.os }}-pantherlake-${{ steps.preflight.outputs.kver }}
+          path: ~/.cache/kbuild
+          key: kbuild-${{ runner.os }}-pantherlake-${{ steps.preflight.outputs.kver }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ runner.os }}-pantherlake-
-            ccache-${{ runner.os }}-
+            kbuild-${{ runner.os }}-pantherlake-${{ steps.preflight.outputs.kver }}-
+            kbuild-${{ runner.os }}-pantherlake-
 
       - name: Set up Docker Buildx
         if: steps.preflight.outputs.skip != 'true'
@@ -251,17 +321,24 @@ jobs:
           chmod +x scripts/build-cachyos-server.sh
           mkdir -p dist
 
-          CCACHE_HOST="$HOME/.cache/ccache-cachyos"
-          mkdir -p "$CCACHE_HOST"
+          KCACHE_HOST="$HOME/.cache/kbuild"
+          mkdir -p "$KCACHE_HOST/ccache" "$KCACHE_HOST/thinlto"
+
+          # The Oracle helper's ssh config is passed in only when the connect step reached it.
+          SSH_ARGS=()
+          if [ "${{ steps.oracle.outputs.enabled }}" = true ]; then
+            SSH_ARGS=(-v "$HOME/.kbuild-ssh:/kbuild-ssh:ro" -e KBUILD_SSH_DIR=/kbuild-ssh)
+          fi
 
           docker run --rm \
             --shm-size=4g \
             --ulimit nofile=1048576:1048576 \
             -v "$PWD:/work" \
-            -v "$CCACHE_HOST:/ccache" \
+            -v "$KCACHE_HOST:/kcache" \
+            "${SSH_ARGS[@]}" \
             -w /work \
-            -e CCACHE_DIR=/ccache \
-            -e CCACHE_MAXSIZE=8G \
+            -e CCACHE_DIR=/kcache/ccache \
+            -e CCACHE_MAXSIZE=24G \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e CACHY_VARIANT="linux-cachyos-server" \
@@ -336,7 +413,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          CCACHE_HOST="$HOME/.cache/ccache-cachyos"
+          CCACHE_HOST="$HOME/.cache/kbuild/ccache"
           if [ -d "$CCACHE_HOST" ]; then
             {
               echo "**ccache stats:**"
@@ -374,11 +451,29 @@ jobs:
             echo "Check the boot output above for kernel panic or hung init."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Only what this build added travels back; the helper merges it and trims to the runner's
+      # budget. A failed build still pushes: its objects are valid and the retry needs them.
+      - name: Push the build cache to the Oracle helper
+        if: always() && steps.preflight.outputs.skip != 'true' && steps.oracle.outputs.enabled == 'true'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          c="$HOME/.cache/kbuild"
+          start=$(date +%s)
+          sudo find "$c" -type f -newer "$HOME/.cache/kbuild-pulled" -printf '%P\0' | tee /tmp/kbuild-new >/dev/null
+          echo "new cache files: $(tr -cd '\0' < /tmp/kbuild-new | wc -c)"
+          sudo tar -C "$c" --null -T /tmp/kbuild-new -cf - \
+            | ssh -F "$HOME/.kbuild-ssh/config" ora cache-put ubuntu-x86-pantherlake
+          echo "pushed in $(( $(date +%s) - start ))s"
+          ssh -F "$HOME/.kbuild-ssh/config" -O exit ora 2>/dev/null || true
+
+      # Fallback store when the Oracle helper is out: a new key every run (GitHub caches are
+      # immutable), restored by prefix, so the cache stops going stale on one key.
       - name: Save ccache
-        if: always() && steps.preflight.outputs.skip != 'true' && steps.restore-ccache.outputs.cache-hit != 'true'
+        if: always() && steps.preflight.outputs.skip != 'true' && steps.oracle.outputs.enabled != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ~/.cache/ccache-cachyos
+          path: ~/.cache/kbuild
           key: ${{ steps.restore-ccache.outputs.cache-primary-key }}
 
       - name: Upload build artifacts

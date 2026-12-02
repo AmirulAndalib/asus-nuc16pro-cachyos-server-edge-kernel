@@ -30,8 +30,11 @@ ccache --version      || true
 make --version | head -2 || true
 
 msg "ccache setup"
-export CCACHE_DIR="${CCACHE_DIR:-/ccache}"
-export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-8G}"
+# /kcache is the runner's ~/.cache/kbuild: pulled from the Oracle helper before the build and
+# pushed back after it (or the GitHub cache when the helper is unreachable). One full build with
+# debug info outgrew the old 8G and evicted itself (0.8% hits), hence 24G.
+export CCACHE_DIR="${CCACHE_DIR:-/kcache/ccache}"
+export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-24G}"
 # Level 1: fastest compression; ccache objects are already zstd-compressed
 # so outer compression gains little regardless of level.
 export CCACHE_COMPRESSLEVEL="${CCACHE_COMPRESSLEVEL:-1}"
@@ -362,11 +365,50 @@ grep -E \
   .config || true
 
 msg "build"
-# Parallel jobs = nproc (4 vCPUs on GHA ubuntu-latest). The pahole/BTF peak is
-# single-process; OOM comes from that spike, not from parallel compilation.
-# BUILD_JOBS lets a caller dial down parallelism without editing this script.
-JOBS="${BUILD_JOBS:-$(nproc)}"
+# distcc: the Oracle A1 helper (oracle/kbuild-helper) compiles C alongside this runner, reached
+# over the ssh config the workflow mounts at $KBUILD_SSH_DIR. ccache runs first, so only misses
+# travel. It is used only when the helper's clang prints exactly the same version line as ours:
+# objects from another compiler build could differ from what a local compile would give.
+# Unreachable or different -> local only, same result, just slower.
+DISTCC=off
+if [ -n "${KBUILD_SSH_DIR:-}" ] && [ -f "${KBUILD_SSH_DIR}/config" ]; then
+  # ssh refuses a config or key owned by another user, and the mount belongs to the runner
+  # user, so root gets its own copy. The config names everything as ~/.kbuild-ssh/...
+  rm -rf /root/.kbuild-ssh
+  cp -r "$KBUILD_SSH_DIR" /root/.kbuild-ssh
+  chown -R root:root /root/.kbuild-ssh
+  chmod 700 /root/.kbuild-ssh
+  chmod 600 /root/.kbuild-ssh/*
+  rm -f /root/.kbuild-ssh/cm-*
+  printf '#!/bin/sh\nexec ssh -F /root/.kbuild-ssh/config "$@"\n' > /usr/local/bin/kbuild-ssh
+  chmod 755 /usr/local/bin/kbuild-ssh
+  remote_cc="$(timeout 30 kbuild-ssh ora version 2>/dev/null | head -1 || true)"
+  local_cc="$(clang --version | head -1)"
+  if [ -n "$remote_cc" ] && [ "$remote_cc" = "$local_cc" ]; then
+    DISTCC=on
+    export DISTCC_SSH=/usr/local/bin/kbuild-ssh
+    # Oracle first (5 jobs on its 4 cores keeps it fed across the network), then 4 local.
+    export DISTCC_HOSTS="@ora/5,lzo localhost/4"
+    export DISTCC_IO_TIMEOUT=600
+    export CCACHE_PREFIX=distcc
+  else
+    echo "::warning title=distcc off::Oracle helper clang '${remote_cc:-unreachable}' vs local '${local_cc}'; building locally"
+  fi
+fi
+echo "distcc: ${DISTCC}"
+
+# Parallel jobs = nproc (4 vCPUs on GHA ubuntu-latest), or 9 with the helper's 5 slots added.
+# The pahole/BTF peak is single-process; OOM comes from that spike, not from parallel
+# compilation. BUILD_JOBS lets a caller dial down parallelism without editing this script.
+if [ "$DISTCC" = on ]; then JOBS_DEFAULT=$(( $(nproc) + 5 )); else JOBS_DEFAULT=$(nproc); fi
+JOBS="${BUILD_JOBS:-$JOBS_DEFAULT}"
 echo "build jobs: ${JOBS} (nproc=$(nproc), BUILD_JOBS=${BUILD_JOBS:-unset})"
+
+# ThinLTO generates each module's machine code at its final link (scripts/Makefile.modfinal,
+# the "LD [M] *.ko" step after vmlinux), which ccache never sees. lld's own ThinLTO cache keeps
+# that code for modules whose bitcode did not change. It lives beside ccache in /kcache.
+mkdir -p /kcache/thinlto
+LTO_CACHE_FLAGS="--thinlto-cache-dir=/kcache/thinlto --thinlto-cache-policy=cache_size_bytes=12g"
 
 # Code generation targets the Core Ultra 7 356H itself. clang's pantherlake target enables
 # four extensions this SKU does not have (ENQCMD, PCONFIG, PREFETCHI, SGX) and omits one it
@@ -402,10 +444,17 @@ echo "polly: ${POLLY}"
 # CC                  - ccache wraps clang transparently; no cross target needed
 # KCFLAGS             - the Panther Lake code generation flags above
 # KBUILD_DEBARCH=amd64 - ensures amd64-tagged debs on the native x86-64 host
+# LDFLAGS_MODULE      - lld's ThinLTO cache for the module links (see LTO_CACHE_FLAGS)
+# DEB_BUILD_PROFILES  - skip linux-image-*-dbg: never published, and building it re-reads
+#                       every module's debug info (13 of the 2h44m on 2026-12-02)
+# KDEB_COMPRESS=zstd  - dpkg-deb compression for the packages we do ship
 build_debs() {
+  DEB_BUILD_PROFILES=pkg.linux-upstream.nokerneldbg \
   make ARCH=x86_64 LLVM=1 LLVM_IAS=1 \
     CC="ccache clang" \
     KCFLAGS="${CPU_CFLAGS}" \
+    LDFLAGS_MODULE="${LTO_CACHE_FLAGS}" \
+    KDEB_COMPRESS=zstd \
     KBUILD_DEBARCH=amd64 \
     KDEB_PKGVERSION="${KVER}-${PKGREL}-cachyos" \
     KBUILD_BUILD_USER=github \
@@ -505,6 +554,8 @@ cat BUILD_MANIFEST
 
 msg "ccache stats"
 ccache -s || true
+echo "distcc: ${DISTCC}"
+du -sh /kcache/ccache /kcache/thinlto 2>/dev/null || true
 
 msg "final assets"
 ls -lh
@@ -513,4 +564,6 @@ cat SHA256SUMS
 msg "fixing ownership"
 if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
   chown -R "${HOST_UID}:${HOST_GID}" /work || true
+  # The runner user tars the caches back up to the Oracle helper after the build.
+  chown -R "${HOST_UID}:${HOST_GID}" /kcache || true
 fi
