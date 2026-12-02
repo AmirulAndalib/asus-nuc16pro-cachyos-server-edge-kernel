@@ -43,6 +43,7 @@ install -d -o "$BUILD_USER" "$P/nuc16pro-patches"
 find "$WORK/patches" -maxdepth 1 -name '*.patch' -type f \
   -exec install -o "$BUILD_USER" -m 0644 {} "$P/nuc16pro-patches/" \;
 install -o "$BUILD_USER" -m 0755 "$WORK/scripts/nuc16pro-apply-patches.sh" "$P/nuc16pro-apply-patches.sh"
+install -o "$BUILD_USER" -m 0755 "$WORK/scripts/nuc16pro-trace-gen-btf.sh" "$P/nuc16pro-trace-gen-btf.sh"
 
 msg "adapting the PKGBUILD (commit $CACHY_COMMIT)"
 # Own package name, so it installs next to CachyOS's own kernels instead of replacing one.

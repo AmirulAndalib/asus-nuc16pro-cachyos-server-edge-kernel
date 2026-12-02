@@ -33,4 +33,8 @@ while IFS= read -r -d '' f; do
 done < <(find "$dir" -maxdepth 1 -name '*.patch' -type f -print0 | sort -zV)
 
 printf 'APPLIED_PATCHES="%s"\nSKIPPED_PATCHES="%s"\n' "$applied" "$skipped" > "$report"
+
+# Diagnostics only, in the fallback rebuild too: make scripts/gen-btf.sh name the tool that
+# fails. Installed next to this script by build-cachyos-pacman.sh.
+bash "$(dirname "$0")/nuc16pro-trace-gen-btf.sh" .
 echo "nuc16pro patches: applied $(wc -w <<< "$applied"), skipped: ${skipped:-none}"
