@@ -35,6 +35,9 @@ msg "ccache setup"
 # debug info outgrew the old 8G and evicted itself (0.8% hits), hence 24G.
 export CCACHE_DIR="${CCACHE_DIR:-/kcache/ccache}"
 export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-24G}"
+# A pulled cache tree must never carry ccache settings (prefix_command or compiler would run code
+# in this build); every setting comes from the environment. The helper never serves one either.
+rm -f "${CCACHE_DIR}/ccache.conf"
 # Level 1: fastest compression; ccache objects are already zstd-compressed
 # so outer compression gains little regardless of level.
 export CCACHE_COMPRESSLEVEL="${CCACHE_COMPRESSLEVEL:-1}"
@@ -365,34 +368,23 @@ grep -E \
   .config || true
 
 msg "build"
-# distcc: the Oracle A1 helper (oracle/kbuild-helper) compiles C alongside this runner, reached
-# over the ssh config the workflow mounts at $KBUILD_SSH_DIR. ccache runs first, so only misses
-# travel. It is used only when the helper's clang prints exactly the same version line as ours:
-# objects from another compiler build could differ from what a local compile would give.
-# Unreachable or different -> local only, same result, just slower.
+# distcc: the Oracle A1 helper (oracle/kbuild-helper) compiles C alongside this runner. The
+# workflow holds an ssh tunnel to its distccd at $KBUILD_DISTCC_HOST and passes the helper's
+# clang version line; no key reaches this container. ccache runs first, so only misses travel.
+# It is used only when that version line is exactly ours: objects from another compiler build
+# could differ from a local compile. Unreachable or different -> local only, same kernel.
 DISTCC=off
-if [ -n "${KBUILD_SSH_DIR:-}" ] && [ -f "${KBUILD_SSH_DIR}/config" ]; then
-  # ssh refuses a config or key owned by another user, and the mount belongs to the runner
-  # user, so root gets its own copy. The config names everything as ~/.kbuild-ssh/...
-  rm -rf /root/.kbuild-ssh
-  cp -r "$KBUILD_SSH_DIR" /root/.kbuild-ssh
-  chown -R root:root /root/.kbuild-ssh
-  chmod 700 /root/.kbuild-ssh
-  chmod 600 /root/.kbuild-ssh/*
-  rm -f /root/.kbuild-ssh/cm-*
-  printf '#!/bin/sh\nexec ssh -F /root/.kbuild-ssh/config "$@"\n' > /usr/local/bin/kbuild-ssh
-  chmod 755 /usr/local/bin/kbuild-ssh
-  remote_cc="$(timeout 30 kbuild-ssh ora version 2>/dev/null | head -1 || true)"
+if [ -n "${KBUILD_DISTCC_HOST:-}" ]; then
   local_cc="$(clang --version | head -1)"
-  if [ -n "$remote_cc" ] && [ "$remote_cc" = "$local_cc" ]; then
+  if [ "${KBUILD_REMOTE_CC:-}" = "$local_cc" ]; then
     DISTCC=on
-    export DISTCC_SSH=/usr/local/bin/kbuild-ssh
     # Oracle first (5 jobs on its 4 cores keeps it fed across the network), then 4 local.
-    export DISTCC_HOSTS="@ora/5,lzo localhost/4"
+    # "localhost" is distcc's name for running here; the tunnel address counts as remote.
+    export DISTCC_HOSTS="${KBUILD_DISTCC_HOST}/5,lzo localhost/4"
     export DISTCC_IO_TIMEOUT=600
     export CCACHE_PREFIX=distcc
   else
-    echo "::warning title=distcc off::Oracle helper clang '${remote_cc:-unreachable}' vs local '${local_cc}'; building locally"
+    echo "::warning title=distcc off::Oracle helper clang '${KBUILD_REMOTE_CC:-unknown}' vs local '${local_cc}'; building locally"
   fi
 fi
 echo "distcc: ${DISTCC}"

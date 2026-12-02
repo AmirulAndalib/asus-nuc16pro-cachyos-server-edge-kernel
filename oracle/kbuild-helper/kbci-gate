@@ -1,14 +1,19 @@
 #!/bin/sh
-# kbci-gate: the only thing the CI key can run on the Oracle host (authorized_keys forces it).
+# kbci-gate: the only command the CI key can run on the Oracle host (authorized_keys forces it).
 #
-#   ping                 -> "pong"
-#   version              -> clang version inside kbuild-helper (the builder compares it)
-#   distccd --inetd ...  -> one distcc compile, inside kbuild-helper (distcc's ssh mode)
-#   cache-get <key>      -> tar stream of /srv/kbuild-cache/<key> on stdout
-#   cache-put <key>      -> tar stream on stdin merged into /srv/kbuild-cache/<key>, then trimmed
+#   ping             -> "pong"
+#   version          -> the helper's clang version line (the builder compares it with its own)
+#   cache-get <key>  -> tar stream of /srv/kbuild-cache/<key> on stdout (never ccache.conf)
+#   cache-put <key>  -> tar stream on stdin, merged into /srv/kbuild-cache/<key>, then trimmed
 #
-# Anything else is refused. Keys are short lowercase names; ccache and lld's ThinLTO cache are
-# content-addressed, so merging a newer upload over an older tree is safe.
+# distcc does not come through here: the key may also open one tunnel, to 127.0.0.1:3632, where
+# the kbuild-helper container's distccd listens (permitopen in authorized_keys). That container
+# has no access to the cache.
+#
+# Runs as kbci, which owns the cache and nothing else. No sudo. An upload is unpacked into a
+# fresh directory first and refused whole if it holds anything but plain files and directories,
+# so a symlink can never be planted to steer a later write outside the cache. ccache and lld's
+# ThinLTO cache are content-addressed, so merging a newer upload over an older tree is safe.
 set -eu
 
 CACHE_ROOT=/srv/kbuild-cache
@@ -23,22 +28,38 @@ key_of() {
   printf '%s' "$k"
 }
 
+trim() {  # keep the tree within what the GitHub runner pulls and holds
+  d="$CACHE_ROOT/$1"
+  if [ -d "$d/ccache" ]; then
+    ccache -d "$d/ccache" --max-size 24G --cleanup >/dev/null
+    rm -f "$d/ccache/ccache.conf"
+  fi
+  [ -d "$d/thinlto" ] && find -P "$d/thinlto" -xdev -type f -mtime +14 -delete
+  du -sh "$d"
+}
+
 case "$cmd" in
   ping)
     echo pong ;;
   version)
-    exec sudo -n /usr/local/sbin/kbci-docker version ;;
-  "distccd --inetd"|"distccd --inetd "*)
-    exec sudo -n /usr/local/sbin/kbci-docker distccd ;;
+    exec cat /etc/kbuild-helper.version ;;
   "cache-get "*)
     k="$(key_of "$cmd")"
     mkdir -p "$CACHE_ROOT/$k"
-    exec tar -C "$CACHE_ROOT/$k" -cf - . ;;
+    exec tar -C "$CACHE_ROOT/$k" --exclude=./ccache/ccache.conf -cf - . ;;
   "cache-put "*)
     k="$(key_of "$cmd")"
     mkdir -p "$CACHE_ROOT/$k"
-    tar -C "$CACHE_ROOT/$k" --no-same-owner --no-same-permissions -xf -
-    exec sudo -n /usr/local/sbin/kbci-docker trim "$k" ;;
+    in="$(mktemp -d "$CACHE_ROOT/.incoming.XXXXXX")"
+    trap 'rm -rf "$in"' EXIT
+    tar -C "$in" --no-same-owner --no-same-permissions -xf -
+    if [ -n "$(find -P "$in" ! -type f ! -type d -print -quit)" ]; then
+      echo "kbci-gate: upload refused: it holds links or special files" >&2
+      exit 3
+    fi
+    rm -f "$in/ccache/ccache.conf"
+    cp -R --no-dereference --remove-destination "$in/." "$CACHE_ROOT/$k/"
+    trim "$k" ;;
   *)
     echo "kbci-gate: command not allowed" >&2
     exit 1 ;;

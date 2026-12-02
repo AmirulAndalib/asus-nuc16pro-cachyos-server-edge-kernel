@@ -264,7 +264,17 @@ jobs:
           EOF
           chmod 600 "$d"/*
           if [ "$(timeout 30 ssh -F "$d/config" ora ping 2>&1)" = pong ]; then
-            echo "Oracle helper: $(ssh -F "$d/config" ora version | head -1)"
+            remote_cc="$(ssh -F "$d/config" ora version | head -1)"
+            echo "Oracle helper: ${remote_cc}"
+            echo "remote_cc=${remote_cc}" >> "$GITHUB_OUTPUT"
+            # distcc goes through this tunnel to the helper's distccd (the only place the CI
+            # key may tunnel to). The key itself never enters the build container.
+            if ssh -F "$d/config" -f -N -o ExitOnForwardFailure=yes \
+                 -L 127.0.0.1:3632:127.0.0.1:3632 ora; then
+              echo "distcc=127.0.0.1:3632" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning title=distcc tunnel failed::compiling on this runner alone"
+            fi
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=Oracle helper unreachable::building on this runner alone"
@@ -324,18 +334,17 @@ jobs:
           KCACHE_HOST="$HOME/.cache/kbuild"
           mkdir -p "$KCACHE_HOST/ccache" "$KCACHE_HOST/thinlto"
 
-          # The Oracle helper's ssh config is passed in only when the connect step reached it.
-          SSH_ARGS=()
-          if [ "${{ steps.oracle.outputs.enabled }}" = true ]; then
-            SSH_ARGS=(-v "$HOME/.kbuild-ssh:/kbuild-ssh:ro" -e KBUILD_SSH_DIR=/kbuild-ssh)
-          fi
-
+          # Host networking lets the build reach the runner's 127.0.0.1:3632 tunnel to the
+          # Oracle helper's distccd. Only the tunnel's address and the helper's clang version go
+          # in; the ssh key stays on the runner.
           docker run --rm \
+            --network host \
             --shm-size=4g \
             --ulimit nofile=1048576:1048576 \
             -v "$PWD:/work" \
             -v "$KCACHE_HOST:/kcache" \
-            "${SSH_ARGS[@]}" \
+            -e KBUILD_DISTCC_HOST="${{ steps.oracle.outputs.distcc }}" \
+            -e KBUILD_REMOTE_CC="${{ steps.oracle.outputs.remote_cc }}" \
             -w /work \
             -e CCACHE_DIR=/kcache/ccache \
             -e CCACHE_MAXSIZE=24G \

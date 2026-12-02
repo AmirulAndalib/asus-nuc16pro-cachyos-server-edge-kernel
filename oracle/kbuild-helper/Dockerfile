@@ -1,7 +1,8 @@
-# kbuild-helper: the Oracle A1 (arm64) side of the kernel build's distcc and cache.
+# kbuild-helper: the Oracle A1 (arm64) side of the kernel build's distcc.
 #
-# It compiles C for the GitHub-hosted builder over distcc and holds nothing else; the cache
-# lives on the host at /srv/kbuild-cache, mounted at /cache. Same base and packages as
+# It compiles C for the GitHub-hosted builder and holds nothing else: no cache, no mounts.
+# install.sh publishes its port on the host's loopback only; the builder reaches it through an
+# ssh tunnel that the CI key is allowed to open and nothing more. Same base and packages as
 # Dockerfile.builder, so the clang here is the clang the builder runs (the ubuntu archive
 # carries one version per arch). The builder checks that on every run and stops using distcc
 # if the two ever differ.
@@ -12,7 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && \
     apt-get full-upgrade -y && \
     apt-get install -y --no-install-recommends \
-      clang lld llvm distcc ccache zstd tar ca-certificates && \
+      clang lld llvm distcc ca-certificates && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -34,4 +35,10 @@ RUN set -e; real="$(readlink -f /usr/bin/clang)"; \
 # stays in step with the builder image.
 LABEL com.centurylinklabs.watchtower.enable="false"
 
-CMD ["sleep", "infinity"]
+# Connections arrive from docker's bridge gateway (the published loopback port). 5 jobs on 4
+# cores keeps the box fed across the network; nice so the host's own containers come first.
+USER nobody
+EXPOSE 3632
+CMD ["distccd", "--daemon", "--no-detach", "--listen", "0.0.0.0", "--port", "3632", \
+     "--allow-private", "--jobs", "5", "--nice", "10", \
+     "--log-stderr", "--log-level", "error"]

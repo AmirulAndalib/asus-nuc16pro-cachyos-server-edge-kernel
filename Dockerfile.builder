@@ -12,7 +12,7 @@ RUN apt-get update && \
       libssl-dev \
       libelf-dev libdw-dev elfutils dwarves pahole \
       debhelper devscripts fakeroot \
-      clang lld llvm ccache distcc openssh-client python3 perl gawk gettext \
+      clang lld llvm ccache distcc python3 perl gawk gettext \
       libudev-dev libpci-dev lz4 bsdutils \
       file xxd pkg-config \
       rustc cargo cmake make ninja-build protobuf-compiler bpftool \
