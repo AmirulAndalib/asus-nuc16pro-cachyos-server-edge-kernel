@@ -1067,6 +1067,11 @@ change (2026-12-02 04:27: TCP retransmits 0.65% of segments, 0 OOM kills, THP fa
 - The kernel default congestion control and qdisc are now BBRv3 and fq. The box had been booting
   with cubic and fq_codel as compiled defaults (the sysctl set BBR v1 later): the config named
   the default without setting the Kconfig choice behind it, so `olddefconfig` dropped it.
+  BBR v1 is now a module: built in beside v3 it broke every 7.3.7-2 build. CachyOS's
+  `tcp_bbr3.c` reuses v1's kfunc set name `tcp_bbr_check_kfunc_ids`, `resolve_btfids` refuses a
+  second set of the same name with no message and exits 255, and the log only says "Failed to
+  generate BTF for vmlinux". Found by tracing `scripts/gen-btf.sh` and by bisecting the config
+  against master (master's config plus only `NUMA` off built; ours did not).
 - Config: ADIOS, NVMe, device-mapper, AES-NI and FAT built in; `CONFIG_NUMA` off on this
   one-node box; expedited RCU grace periods from a kthread. dm-crypt stays a module because it
   can only be built in when `TRUSTED_KEYS` and `ENCRYPTED_KEYS` are, and CachyOS has those as
