@@ -378,9 +378,12 @@ if [ -n "${KBUILD_DISTCC_HOST:-}" ]; then
   local_cc="$(clang --version | head -1)"
   if [ "${KBUILD_REMOTE_CC:-}" = "$local_cc" ]; then
     DISTCC=on
-    # Oracle first (5 jobs on its 4 cores keeps it fed across the network), then 4 local.
+    # The runner preprocesses every file before it travels, and on a 2-core runner that work
+    # alone kept Oracle half idle (load ~2 of 4, 2026-12-03) while 4 local compiles competed for
+    # the same CPU. So Oracle gets 8 slots (it is otherwise idle; queued work hides the network)
+    # and the runner keeps 2. No lzo: the link is 4 Gbps and compressing costs the runner CPU.
     # "localhost" is distcc's name for running here; the tunnel address counts as remote.
-    export DISTCC_HOSTS="${KBUILD_DISTCC_HOST}/5,lzo localhost/4"
+    export DISTCC_HOSTS="${KBUILD_DISTCC_HOST}/8 localhost/2"
     export DISTCC_IO_TIMEOUT=600
     export CCACHE_PREFIX=distcc
   else
@@ -389,10 +392,11 @@ if [ -n "${KBUILD_DISTCC_HOST:-}" ]; then
 fi
 echo "distcc: ${DISTCC}"
 
-# Parallel jobs = nproc (4 vCPUs on GHA ubuntu-latest), or 9 with the helper's 5 slots added.
-# The pahole/BTF peak is single-process; OOM comes from that spike, not from parallel
-# compilation. BUILD_JOBS lets a caller dial down parallelism without editing this script.
-if [ "$DISTCC" = on ]; then JOBS_DEFAULT=$(( $(nproc) + 5 )); else JOBS_DEFAULT=$(nproc); fi
+# Parallel jobs = nproc (4 vCPUs on GHA ubuntu-latest), or 12 with distcc: 8 Oracle slots, 2
+# local, and 2 more preprocessing so a slot is never waiting. The pahole/BTF peak is
+# single-process; OOM comes from that spike, not from parallel compilation. BUILD_JOBS lets a
+# caller dial down parallelism without editing this script.
+if [ "$DISTCC" = on ]; then JOBS_DEFAULT=12; else JOBS_DEFAULT=$(nproc); fi
 JOBS="${BUILD_JOBS:-$JOBS_DEFAULT}"
 echo "build jobs: ${JOBS} (nproc=$(nproc), BUILD_JOBS=${BUILD_JOBS:-unset})"
 

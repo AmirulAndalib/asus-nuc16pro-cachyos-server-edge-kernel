@@ -37,8 +37,8 @@ LABEL com.centurylinklabs.watchtower.enable="false"
 
 # install.sh puts this container on its own docker network and passes that network's gateway
 # as KBUILD_ALLOW: the published loopback port arrives from there and nothing else may connect,
-# so the host's other containers cannot reach distccd. 5 jobs on 4 cores keeps the box fed
-# across the network; nice so the host's own containers come first.
+# so the host's other containers cannot reach distccd. The box exists for this, so no nice and
+# 8 jobs on its 4 cores (the builder sends 8): queued work hides the network round trip.
 USER nobody
 EXPOSE 3632
-CMD ["/bin/sh", "-c", "[ -n \"$KBUILD_ALLOW\" ] || { echo 'KBUILD_ALLOW unset' >&2; exit 1; }; exec distccd --daemon --no-detach --listen 0.0.0.0 --port 3632 --allow \"$KBUILD_ALLOW\" --jobs 5 --nice 10 --log-stderr --log-level error"]
+CMD ["/bin/sh", "-c", "[ -n \"$KBUILD_ALLOW\" ] || { echo 'KBUILD_ALLOW unset' >&2; exit 1; }; exec distccd --daemon --no-detach --listen 0.0.0.0 --port 3632 --allow \"$KBUILD_ALLOW\" --jobs 8 --log-stderr --log-level error"]
