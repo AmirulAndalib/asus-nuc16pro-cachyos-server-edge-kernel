@@ -27,10 +27,20 @@ nuc16pro_btf_exit() {
 	[ "$rc" -eq 0 ] && return 0
 	echo "gen-btf.sh: failed with exit status $rc" >&2
 	if [ -n "${btf1:-}" ] && [ -f "${btf1}" ]; then
-		echo "gen-btf.sh: running resolve_btfids again with -v (last 120 lines):" >&2
-		{ ${RESOLVE_BTFIDS} -v ${RESOLVE_BTFIDS_FLAGS} ${BTF_BASE:+--btf_base ${BTF_BASE}} \
-			--btf "${btf1}" "${ELF_FILE}" 2>&1
-		  echo "gen-btf.sh: resolve_btfids -v exit status: $?"; } | tail -n 120 >&2
+		echo "gen-btf.sh: running resolve_btfids again with -vv (last 120 lines):" >&2
+		{ rc2=0
+		  ${RESOLVE_BTFIDS} -vv ${RESOLVE_BTFIDS_FLAGS} ${BTF_BASE:+--btf_base ${BTF_BASE}} \
+			--btf "${btf1}" "${ELF_FILE}" 2>&1 || rc2=$?
+		  echo "gen-btf.sh: resolve_btfids -vv exit status: $rc2"; } | tail -n 120 >&2
+		# Keep the inputs for a debugger run elsewhere: once per build, when the
+		# build sets NUC16PRO_BTF_DUMP to a writable directory.
+		d="${NUC16PRO_BTF_DUMP:-}"
+		if [ -n "$d" ] && [ -d "$d" ] && [ ! -e "$d/saved" ]; then
+			zstd -q -T0 -6 -f -o "$d/$(basename "${ELF_FILE}").zst" "${ELF_FILE}" &&
+			zstd -q -T0 -6 -f -o "$d/$(basename "${btf1}").zst" "${btf1}" &&
+			touch "$d/saved" &&
+			echo "gen-btf.sh: saved ${ELF_FILE} and ${btf1} to $d" >&2
+		fi
 	fi
 	return 0
 }
