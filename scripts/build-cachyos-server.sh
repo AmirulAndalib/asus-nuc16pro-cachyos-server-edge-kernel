@@ -220,6 +220,9 @@ while IFS= read -r -d '' patch_file; do
 done < <(find /work/patches -maxdepth 1 -name '*.patch' -type f -print0 | sort -zV)
 echo "custom patches: done (skipped: ${SKIPPED_PATCHES:-none})"
 
+# Diagnostics only: make scripts/gen-btf.sh name the tool that fails (see the helper).
+bash /work/scripts/nuc16pro-trace-gen-btf.sh .
+
 msg "base config"
 if [ ! -f "$PKGBUILD_DIR/config" ]; then
   echo "error: base config missing: $PKGBUILD_DIR/config"
