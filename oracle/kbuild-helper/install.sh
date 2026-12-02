@@ -22,7 +22,12 @@ command -v ccache >/dev/null || { apt-get update -qq && apt-get install -y -qq c
 
 id kbci >/dev/null 2>&1 || useradd --system --create-home --shell /bin/sh kbci
 passwd -l kbci >/dev/null
+# kbci writes nowhere but the cache: its home and ~/.ssh belong to root.
+chown root:root /home/kbci
+chmod 0755 /home/kbci
 install -d -o kbci -g kbci -m 0750 /srv/kbuild-cache
+# The gate never lets a link into the cache; clear any left by an earlier version of it.
+find -P /srv/kbuild-cache -xdev ! -type f ! -type d -print -delete
 install -o root -g root -m 0755 kbci-gate /usr/local/sbin/kbci-gate
 # Left by an earlier version of this helper.
 rm -f /etc/sudoers.d/kbci /usr/local/sbin/kbci-docker
@@ -49,8 +54,14 @@ systemctl reload ssh
 
 docker build --pull -t kbuild-helper:latest .
 docker rm -f kbuild-helper >/dev/null 2>&1 || true
+# Its own network, so no other container on this host shares a bridge with distccd; the
+# loopback-published port reaches it from this network's gateway, the only address it allows.
+docker network inspect kbuild-net >/dev/null 2>&1 || docker network create kbuild-net >/dev/null
+gw="$(docker network inspect kbuild-net --format '{{(index .IPAM.Config 0).Gateway}}')"
+[ -n "$gw" ] || { echo "kbuild-net has no gateway" >&2; exit 1; }
 docker run -d --name kbuild-helper --restart unless-stopped \
   --label com.centurylinklabs.watchtower.enable=false \
+  --network kbuild-net -e KBUILD_ALLOW="${gw}/32" \
   --cpus 4 --memory 16g --read-only --tmpfs /tmp:size=4g \
   --cap-drop ALL --security-opt no-new-privileges \
   -p 127.0.0.1:3632:3632 \

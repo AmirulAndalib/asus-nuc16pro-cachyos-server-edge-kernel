@@ -58,6 +58,11 @@ case "$cmd" in
       exit 3
     fi
     rm -f "$in/ccache/ccache.conf"
+    # Belt and braces: the destination must hold no links either (install.sh clears them).
+    if [ -n "$(find -P "$CACHE_ROOT/$k" -xdev ! -type f ! -type d -print -quit)" ]; then
+      echo "kbci-gate: cache tree holds links or special files; refusing to merge" >&2
+      exit 3
+    fi
     cp -R --no-dereference --remove-destination "$in/." "$CACHE_ROOT/$k/"
     trim "$k" ;;
   *)
