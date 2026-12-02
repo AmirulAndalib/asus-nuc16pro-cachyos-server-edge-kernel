@@ -1046,3 +1046,69 @@ and the drift check read only the version. The Oracle A1 fallback workflow has b
 with its runner offline, since at least 2026-11-13. Until 2026-11-13 the updater rebuilt every
 initramfs nightly, about a minute of CPU and a 1.0 to 1.4 GB memory peak, whether or not
 anything had changed.
+
+## 21. Best of the kernel forks (2026-12-02)
+
+The goal was one kernel that takes everything from the other performance forks that fits a
+headless, internet-facing Panther Lake server: patches, config options, settings and ideas. Every
+fork was read at its 7.3 state, every candidate patch was tested at fuzz 0 on CachyOS 7.3.7-2
+with the rest of the stack applied, and the whole set was compiled on the box with clang and
+`-march=pantherlake` before it was committed. The patches and why each one is here are in
+[patches/README.md](../patches/README.md). Measurement against the baseline taken before the
+change (2026-12-02 04:27: TCP retransmits 0.65% of segments, 0 OOM kills, THP faults falling back
+13 times as often as they succeed) waits for the first boot of the new kernel.
+
+### What changed
+
+- 38 extra patches, applied by a new loop: fuzz 0 or skip, never fail. If the patched kernel then
+  fails to compile, the build reverses them, drops Polly and builds CachyOS's own tree, so a
+  security update always ships. `BUILD_MANIFEST` and the release notes list what was applied,
+  skipped, and whether the build fell back.
+- The kernel default congestion control and qdisc are now BBRv3 and fq. The box had been booting
+  with cubic and fq_codel as compiled defaults (the sysctl set BBR v1 later): the config named
+  the default without setting the Kconfig choice behind it, so `olddefconfig` dropped it.
+  BBR v1 is now a module: built in beside v3 it broke every 7.3.7-2 build. CachyOS's
+  `tcp_bbr3.c` reuses v1's kfunc set name `tcp_bbr_check_kfunc_ids`, `resolve_btfids` refuses a
+  second set of the same name with no message and exits 255, and the log only says "Failed to
+  generate BTF for vmlinux". Found by tracing `scripts/gen-btf.sh` and by bisecting the config
+  against master (master's config plus only `NUMA` off built; ours did not).
+- Config: ADIOS, NVMe, device-mapper, AES-NI and FAT built in; `CONFIG_NUMA` off on this
+  one-node box; expedited RCU grace periods from a kthread. dm-crypt stays a module because it
+  can only be built in when `TRUSTED_KEYS` and `ENCRYPTED_KEYS` are, and CachyOS has those as
+  modules.
+- LLVM Polly flags (XanMod's set) when the CI clang has Polly, probed with a real loop.
+- Runtime: THP defrag `defer+madvise`, `vm.mmap_rnd_bits=32`, `rq_affinity=2` on SSD and NVMe.
+- The CachyOS pacman build on `beta/cachyos` applies the same patches inside the PKGBUILD's
+  `prepare()` with the same skip and fallback rules.
+
+### Sources and what was taken
+
+| Source | Taken | Not taken, and why |
+|---|---|---|
+| CachyOS (linux tree, kernel-patches) | BORE as the fair-class fallback | Base tree already; BBRv3 and ADIOS were already in it |
+| XanMod | le9uo (rebased for 7.3.7), Polly flags, RCU expedited kthread | SMS pipeliner (no MachinePipeliner on x86); TCP collapse patch (7.3.7 has mainline rate limiting); HZ 250, ftrace off, kernel diet, PSI off, MEMCG v1 |
+| zen / Liquorix | mm and swap fixes, zswap contention series, dm-crypt default, MGLRU-FG v4, NVMe built in | Project C (replaces the scheduler and breaks sched_ext), desktop zen-sauce, HZ 1000, full preempt, kyber |
+| linux-tkg | Clear Linux PME, TCP wshare and ATA-order picks, THP defrag, ASLR bits, NUMA off | PDS/BMQ, desktop defaults |
+| sirlucjan kernel-patches | block dev tree, teo cpuidle, futex WAIT_MULTIPLE, zstd 1.6.0, POC selector, Cambyses | reflex governor (unused, changes PELT), lru-marie (competes with MGLRU-FG), xswap (does not apply), zstd BMI2 dispatch (no-op with `-march`) |
+| mauri870 | Clear idle balance, sched_yield rate limit, lazy per-CPU RSS counters (rebased; the new `copy_huge_pud` caller converted like the PMD path) | |
+| Linux-Tachyon (Clear Linux fork) | kerneltoast kernfs, prctl, mbcache, NUMA compile-out and capacity patches; Clear smpboot, page batch, ACPI slab, socket memory and memcg batch patches | libsgrowdown (puts libraries right under the executable, weakening ASLR on an exposed box); EPP retune (lower performance); ext4 commit age (longer data-loss window); systemd-defaults patch (changes bonding defaults, and the box runs on a bond); ttwu barrier removal (memory-ordering risk); kerneltoast mm set (Tachyon disables it itself); AMD, GPU and debug patches |
+| pf-kernel v7.3-pf6 (full diff against 7.3) | TDX "not supported" error silenced | zstd and BBRv3 (already taken from elsewhere), ISA-level Kconfig (the `-march` flags cover it), unprivileged userns sysctl (a security knob, not performance) |
+| Hyperion, OpenGamingCollective (Bazzite's kernel) | root-path built-ins (dm, AES-NI, FAT) | handheld, controller and GPU drivers |
+| Cloudflare TCP collapse work | nothing to add | mainline 7.3.7 rate-limits receive queue collapsing |
+| graysky kernel_compiler_patch | nothing to add | `-march=pantherlake` in KCFLAGS does the same without a Kconfig patch |
+| Gaming, handheld, laptop, VM and research kernels (Nobara, ChimeraOS, linux-surface, T2, neptune, brunch, EAC, Linux Lite, mklinux, Firecracker, Kata, pve, antiX, Batocera, Puppy, linux-next, UML, LKL) | nothing | hardware this box does not have, or a different kind of kernel |
+| RT kernels (PREEMPT_RT, Ubuntu RT) | nothing | RT trades throughput for bounded latency; this box wants throughput |
+| Cloud kernels (Bottlerocket, Flatcar, Talos, Azure Linux) | nothing new | their hardening is already in the CachyOS base or already set here |
+
+### Kept off on purpose
+
+- `mitigations=off`: the box is internet-facing.
+- AppArmor stays out of the LSM list: it was never on, and the owner chose to leave it.
+- Project C and other scheduler replacements: `scx_flash` runs the box, and the fair class
+  (EEVDF plus BORE) is only the fallback.
+
+### Re-checking
+
+These sources are re-checked monthly or on a deep audit, for both `master` and `beta/cachyos`.
+The list, where each one lives, and the test method are kept in the maintainer's notes; the
+method is in [patches/README.md](../patches/README.md#updating-a-patch).

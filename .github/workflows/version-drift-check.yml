@@ -194,11 +194,12 @@ jobs:
             | head -1)"
           [ -n "$MAINLINE_KERNEL" ] || MAINLINE_KERNEL='unknown'
 
-          # --- upstream: latest sched-ext/scx release -----------------------------------
-          # One API call, parsed twice, instead of two calls that could straddle a release.
-          SCX_LATEST="$(gh api repos/sched-ext/scx/releases/latest)"
-          UPSTREAM_SCX="$(printf '%s' "$SCX_LATEST" | jq -r '.tag_name')"
-          UPSTREAM_SCX_DATE="$(printf '%s' "$SCX_LATEST" | jq -r '.published_at')"
+          # --- upstream: sched-ext/scx main HEAD --------------------------------------
+          # The scx build tracks main, not releases (bleeding edge, like the kernel), and
+          # labels its releases scx-main-<12-char sha>-..., so drift is a new main commit.
+          SCX_HEAD="$(gh api repos/sched-ext/scx/commits/main)"
+          UPSTREAM_SCX="main-$(printf '%s' "$SCX_HEAD" | jq -r '.sha' | cut -c1-12)"
+          UPSTREAM_SCX_DATE="$(printf '%s' "$SCX_HEAD" | jq -r '.commit.committer.date')"
 
           # --- ours: newest kernel release and newest scx release in this repo ----------
           # Kernel releases are tagged vX.Y.Z-cachyos-...; scx releases are tagged scx-vX.Y.Z-...
@@ -216,8 +217,9 @@ jobs:
 
           OURS_KERNEL="$(printf '%s\n' "$RELEASES" \
             | sed -n 's/^v\([0-9][0-9.]*\)-cachyos.*/\1/p' | sort -V | tail -1)"
+          # gh lists releases newest first; the first scx-main-<sha> tag is the newest build.
           OURS_SCX="$(printf '%s\n' "$RELEASES" \
-            | sed -n 's/^scx-\(v[0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)"
+            | sed -n 's/^scx-\(main-[0-9a-f]\{12\}\)-.*/\1/p' | head -1)"
 
           OURS_KERNEL_TAG="$(printf '%s\n' "$RELEASES" | grep -F "v${OURS_KERNEL:-__none__}-cachyos" | head -1 || true)"
           OURS_SCX_TAG="$(printf '%s\n' "$RELEASES" | grep -F "scx-${OURS_SCX:-__none__}" | head -1 || true)"

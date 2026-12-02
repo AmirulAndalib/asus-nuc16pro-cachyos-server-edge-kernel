@@ -166,12 +166,14 @@ jobs:
           echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null || true
 
           # ThinLTO link + pahole BTF spike needs swap headroom on Oracle A1 too.
-          if [ -z "$(swapon --show=NAME --noheadings)" ]; then
+          # Hosted runners now ship a 3G /swapfile, so "no swap at all" no longer
+          # means "too little swap": count the total instead.
+          if [ "$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)" -lt $((24 * 1024 * 1024)) ]; then
             SWAPFILE="/mnt/swapfile-cachyos-build"
             # 16 GB: cross-compile peak RAM is lower than native ThinLTO on x86,
             # but pahole processing the x86-64 DWARF still spikes significantly.
             SWAP_GB=16
-            echo "no active swap - creating ${SWAP_GB}G at ${SWAPFILE}"
+            echo "under 24G of swap - adding ${SWAP_GB}G at ${SWAPFILE}"
             if [ ! -f "$SWAPFILE" ]; then
               sudo fallocate -l "${SWAP_GB}G" "$SWAPFILE" \
                 || sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=$((SWAP_GB * 1024)) status=none
@@ -188,7 +190,7 @@ jobs:
               sudo swapon "$SWAPFILE"
             fi
           else
-            echo "swap already active - leaving as-is"
+            echo "24G or more of swap already active - leaving as-is"
           fi
 
           echo "== after =="

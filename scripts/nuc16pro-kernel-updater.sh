@@ -326,9 +326,10 @@ MODPROBE_WIFI
 
 # server sysctl tuning
 install -Dm644 /dev/stdin /etc/sysctl.d/99-nuc16pro-servermax.conf <<'SYSCTL'
-# TCP: BBR + FQ
+# TCP: BBRv3 + FQ. The kernel already defaults to bbr3; this line keeps it explicit. The leading
+# "-" lets systemd-sysctl skip it quietly on an older kernel that has only bbr (v1).
 net.core.default_qdisc             = fq
-net.ipv4.tcp_congestion_control    = bbr
+-net.ipv4.tcp_congestion_control   = bbr3
 net.ipv4.tcp_fastopen              = 3
 
 # large socket buffers (Plex, LAN transfers, Docker)
@@ -347,6 +348,10 @@ vm.vfs_cache_pressure              = 50
 vm.dirty_background_ratio          = 5
 vm.dirty_ratio                     = 20
 
+# ASLR: the maximum 32 bits of mmap randomisation on x86-64 (the default is 28). Free hardening
+# for an internet-facing box; linux-tkg sets the same as its Kconfig default.
+vm.mmap_rnd_bits                   = 32
+
 # high-load limits
 fs.file-max                        = 2097152
 net.core.netdev_max_backlog        = 16384
@@ -363,8 +368,8 @@ SYSCTL
 # I/O scheduler: ADIOS for SSDs/NVMe, BFQ for spinning disks
 install -Dm644 /dev/stdin /etc/udev/rules.d/60-nuc16pro-ioschedulers.rules <<'UDEV'
 ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
-ACTION=="add|change", KERNEL=="sd[a-z]|mmcblk[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios"
-ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios"
+ACTION=="add|change", KERNEL=="sd[a-z]|mmcblk[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios", ATTR{queue/rq_affinity}="2"
+ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="adios", ATTR{queue/rq_affinity}="2"
 UDEV
 
 # adios is built as a module (CONFIG_MQ_IOSCHED_ADIOS=m) and, unlike bfq, its module has no
@@ -537,6 +542,12 @@ RemainAfterExit=yes
 # fragmentation and another rung for the allocator to try and fail on. The PMD order keeps
 # "inherit" so it continues to follow the global enabled=always.
 ExecStart=/bin/sh -c 'for o in 16 32 64; do e=/sys/kernel/mm/transparent_hugepage/hugepages-$${o}kB/enabled; [ -w "$e" ] && echo always > "$e" || true; done; true'
+# THP defrag: defer+madvise (zen and linux-tkg default). A fault in an madvise region may
+# compact directly as before; every other fault that misses a huge page wakes kcompactd to
+# defragment in the background instead of falling straight back to small pages for good.
+# Measured before the change (2026-12-02, 23h uptime): thp_fault_alloc 225267 against
+# thp_fault_fallback 3007842, so most huge-page faults were falling back.
+ExecStart=/bin/sh -c '[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag || true'
 # Let the kernel reclaim THPs that are mostly zero-filled instead of pinning the memory.
 # Matters more once the mid orders are live, since there are simply more THPs around.
 ExecStart=/bin/sh -c '[ -w /sys/kernel/mm/transparent_hugepage/shrink_underused ] && echo 1 > /sys/kernel/mm/transparent_hugepage/shrink_underused || true'
@@ -737,7 +748,7 @@ install_scx_from_release() {
   rm -rf "$scx_work"
   mkdir -p "$scx_work"
 
-  jq -r '.assets[] | select(.name | test("^(scx_flash|scx_bpfland|scx_p2dq|scx_rusty|scx_beerland|scx_lavd|scx_loader|scxctl|scx_loader[.]service|org[.]scx[.]Loader[.]service|org[.]scx[.]Loader[.]conf|org[.]scx[.]Loader[.]policy|SHA256SUMS|BUILD_MANIFEST)$")) | .browser_download_url' \
+  jq -r '.assets[] | select(.name | test("^(scx_cosmos|scx_cake|scx_pandemonium|scx_flash|scx_bpfland|scx_p2dq|scx_rusty|scx_beerland|scx_lavd|scx_loader|scxctl|scx_loader[.]service|org[.]scx[.]Loader[.]service|org[.]scx[.]Loader[.]conf|org[.]scx[.]Loader[.]policy|SHA256SUMS|BUILD_MANIFEST)$")) | .browser_download_url' \
     "$scx_json" > "$scx_work/urls.txt"
 
   grep -q 'SHA256SUMS' "$scx_work/urls.txt" || { echo "error: no SHA256SUMS asset in $scx_tag"; return 1; }
@@ -755,10 +766,16 @@ install_scx_from_release() {
 
     sha256sum -c SHA256SUMS
 
-    for b in scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd; do
-      [ -f "$b" ] || { echo "error: $b missing from $scx_tag assets"; exit 1; }
+    # scx_cosmos is new in the release set and scx_flash/scx_beerland leave it once a release
+    # is built from an scx tag after their upstream removal, so each is installed if present.
+    # At least one scheduler must be there, or the release is broken.
+    n=0
+    for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd; do
+      [ -f "$b" ] || { echo "  note: $b not in $scx_tag assets"; continue; }
       install -Dm755 "$b" "/usr/local/bin/$b"
+      n=$((n + 1))
     done
+    [ "$n" -gt 0 ] || { echo "error: no scheduler binaries in $scx_tag assets"; exit 1; }
     # scx_loader (DBus scheduler loader) + scxctl (CLI) + their systemd/DBus/polkit files.
     # Guarded so older scx-* releases without them still install cleanly.
     if [ -f scx_loader ] && [ -f scxctl ]; then
@@ -809,7 +826,7 @@ SCX_UPDATED=0
 install_scx_from_release || echo "warn: scx install/update failed, existing binaries (if any) kept"
 
 msg "scx binaries"
-for b in scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd scx_loader scxctl; do
+for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd scx_loader scxctl; do
   if command -v "$b" >/dev/null 2>&1; then
     echo "  found:   $b -> $(command -v "$b")"
   else

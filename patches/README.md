@@ -1,62 +1,94 @@
-# Custom kernel patches
+# Extra kernel patches
 
-Source patches for the CachyOS ServerMax kernel that are applied *after* the
-upstream CachyOS patchset but *before* the Kconfig fragment merge.
+Patches applied on top of the CachyOS `linux-cachyos-server` tree, after CachyOS's own patches
+and before `config/servermax.config` is merged, so the fragment sees any Kconfig option a patch
+adds. Both builds use this one directory: `scripts/build-cachyos-server.sh` (Ubuntu .deb) and,
+on `beta/cachyos`, `scripts/build-cachyos-pacman.sh` through `scripts/nuc16pro-apply-patches.sh`
+inside the PKGBUILD's `prepare()`.
+
+They were collected on 2026-12-02 from the kernel forks listed in
+[finding 21](../docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02), each tested on
+CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
 
 ## Apply semantics
 
-**Fail-hard.** Any patch in this directory that fails to apply causes the build
-to abort immediately. This is intentional: a partially-patched kernel is worse
-than no custom patch at all. The build script uses `patch -p1 --forward --fuzz=0`
-with `set -euo pipefail`; no retries, no warn-and-continue.
+- Applied in `sort -V` order. Each patch is dry-run at `--fuzz=0` first and applied only if it
+  fits exactly. Fuzz is never accepted: a fuzzy hunk can land in the wrong place and still build
+  (the first le9uo rebase did exactly that).
+- A patch that no longer fits is **skipped**, with a `Patch skipped` warning in the build log
+  and its name in `SKIPPED_PATCHES=` in `BUILD_MANIFEST` and the release notes. A CachyOS point
+  release that moves code under a patch costs that patch, not the release.
+- If the patched kernel then fails to compile, the build reverses every applied patch, drops
+  Polly, and builds CachyOS's own tree (`BUILD_FALLBACK=unpatched`). A security update always
+  ships; the warning says which build to fix.
 
-This differs from the CachyOS patchset apply loop (which warns but continues)
-because those patches come from upstream CachyOS and are validated against the
-specific PKGBUILD version. Custom patches here are maintained independently.
+## Numbering
 
-## Naming convention
-
-Patches are applied in `sort -V` order (version sort):
-
-```
-0001-description.patch
-0002-description.patch
-```
-
-Each patch must apply cleanly with `fuzz=0` against the kernel tree *after*
-CachyOS patches have been applied.
-
-## When a patch breaks
-
-CachyOS tracks `linux-cachyos` which rolls continuously. A patch that applied
-against 6.14.3 may not apply against 6.14.4 if the context lines changed.
-When the build breaks on a patch apply:
-
-1. Check if the fix was already incorporated upstream (CachyOS or mainline)
-2. Refresh the patch with `git format-patch` against the new base
-3. If context is gone entirely, the kernel already has the fix; delete the patch
-
-## Adding a new patch
-
-```sh
-# From the kernel source tree with CachyOS patches already applied:
-git diff HEAD > patches/0001-my-fix.patch
-# or
-git format-patch -1 HEAD --stdout > patches/0001-my-fix.patch
-```
-
-Verify it applies cleanly before committing:
-```sh
-patch -p1 --forward --fuzz=0 --dry-run < patches/0001-my-fix.patch
-```
+| Range | Source |
+|---|---|
+| 01xx | zen-kernel fixes and zswap contention series |
+| 03xx, 09xx, 1000-1001 | Clear Linux (via linux-tkg and mauri870) |
+| 05xx | zen dm-crypt |
+| 06xx | XanMod le9uo |
+| 07xx | zen MGLRU-FG |
+| 08xx | sirlucjan kernel-patches |
+| 1002 | mauri870 |
+| 11xx | CachyOS kernel-patches (BORE) |
+| 12xx | pf-kernel |
+| 13xx | Linux-Tachyon (the maintained Clear Linux fork) and its kerneltoast picks |
 
 ## Current patches
 
-None. Config-only tuning lives in `config/servermax.config`, and the Panther Lake code
-generation flags are passed through `KCFLAGS` in `scripts/build-cachyos-server.sh`, not a
-Kconfig patch, so a CachyOS edit to `Kconfig.cpu` cannot block a security release.
+| Patch | What it does | Why it is here |
+|---|---|---|
+| 0100 | MGLRU: update NR_ISOLATED when isolating folios | Fix from zen 7.3/fixes; wrong counter skews reclaim throttling |
+| 0101 | zswap: drop a stale entry when a zero folio is stored | Fix; avoids a leaked compressed copy |
+| 0102 | swap: large swap-in across swap file extents | Fix for mTHP swap-in on swap files |
+| 0103 | swap: count synchronous swap reads as memory stall | PSI reports real swap stalls |
+| 0104 | swap: keep the swap-in pressure window open | Fix for the readahead window under pressure |
+| 0105-0107 | zswap: separate (de)compression contexts, stack requests | Less lock contention on the zswap path |
+| 0300 | accept() wakes waiters in LIFO order | Hot listener thread stays cache-warm |
+| 0301 | rwsem: spin longer before sleeping | Fewer sleeps on short mmap_lock holds |
+| 0500 | dm-crypt: no workqueues for crypto ops by default | Lower latency on the LUKS root (bypass measured 3/3 earlier) |
+| 0600 | le9uo working-set protection | Keeps hot anon and clean file pages under memory pressure; tuned by the `vm.workingset_protection` sysctls |
+| 0700 | MGLRU frequency-guided promotion v4 | Better hot/cold aging on refault-heavy load |
+| 0800 | block dev tree (bfq/mq-deadline lock work) | Less block-layer lock contention |
+| 0801 | cpuidle: teo governor by default | Better idle-state picks for timer-driven server load |
+| 0802 | futex WAIT_MULTIPLE | Used by Wine/Proton; unused code costs nothing |
+| 0803 | zstd 1.6.0 in the kernel | Faster in-kernel zstd (compressed modules and firmware, zram/zswap if enabled) |
+| 0805 | POC idle-CPU selector | Faster idle CPU search in the fair class |
+| 0806 | Cambyses context-aware migration balancer | Fewer cache-cold migrations in the fair class |
+| 0900 | PCI PME poll interval 4 s | Fewer wakeups |
+| 0901 | TCP wmem share up to 16 MB | More in flight per socket on fast links |
+| 0902 | probe ATA before graphics | Shorter boot |
+| 1000 | cheaper newidle balance cutoff | Less idle-balance overhead |
+| 1001 | sched_yield rate limit | Stops yield-spinning tasks hammering the runqueue |
+| 1002 | lazy per-CPU RSS counters | Removes a shared cache line from every page fault |
+| 1100 | BORE | Fair-class fallback when scx_flash is not attached |
+| 1200 | quiet the TDX "not supported" error | Panther Lake client has no TDX host; removes a boot error line |
+| 1300-1302 | kernfs, prctl and mbcache allocation cuts | Fewer allocations on cgroup/sysfs writes and ext4 xattrs (Docker) |
+| 1303 | compile out fair-class NUMA code | The box is built without NUMA |
+| 1304 | always refresh CPU capacity in load balance | Accurate capacity on the hybrid P/E/LPE cores |
+| 1305 | reuse timer calibration for secondary CPUs | Shorter boot |
+| 1306 | per-CPU page list batch up to 1 MB | Fewer zone lock round trips in the page allocator |
+| 1307 | cache-align ACPI slab caches | No false sharing on ACPI objects |
+| 1308 | `_SK_MEM_PACKETS` 1024 | Fewer socket memory accounting calls |
+| 1309 | `MEMCG_CHARGE_BATCH` 127 | Fewer memcg charge round trips for containers |
+| 1310 | socket memory reclaim threshold | Stops reclaim/re-charge churn on busy sockets |
 
-Every kernel warning on the box was triaged for a patch on 2026-11-30 and none justified one;
-the reasons are in [finding 19](../docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30).
-A patch belongs here only when it fixes a fault seen on this hardware and an upstream fix exists
-that is not yet in the CachyOS tree.
+## Updating a patch
+
+Test against the exact tarball the build will use (the CachyOS/linux release the drift check
+reports):
+
+```sh
+gh release download cachyos-7.3.7-2 --repo CachyOS/linux -p '*.tar.gz'
+tar xzf cachyos-7.3.7-2.tar.gz && cd cachyos-7.3.7-2
+for p in $(ls ../patches/*.patch | sort -V); do patch -p1 --forward --fuzz=0 -s < "$p" || echo "FAIL $p"; done
+```
+
+A patch that fails: check whether the fix landed upstream (then delete it), otherwise rebase it
+by applying with fuzz in a git tree, reading every hunk that moved, and committing the result as
+a fresh diff. Then compile at least the touched directories with clang and
+`-march=pantherlake` before pushing. Keep upstream text byte for byte; the repo audit skips the
+em-dash check for `patches/*.patch` so vendored patches stay unedited.
