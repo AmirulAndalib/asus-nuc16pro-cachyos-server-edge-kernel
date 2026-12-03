@@ -1175,17 +1175,35 @@ schedfinal medians:
 | loopback network | about +60% | win |
 | disk (fio) | +24 to +31% | win |
 
-That contradicts section 16, where flash led EEVDF on context switching. Those arms also ran
-with no proof of which scheduler was live and with the loader's retries inside the
-measurement window, so it is not acted on yet. A clean three-way run (cosmos, flash, fair
-class) with the fixed harness settles it.
+That contradicts section 16, where flash led EEVDF on context switching, and those arms ran
+with no proof of which scheduler was live, so a clean three-way run followed.
+
+### Clean run (2026-12-04, fixed harness)
+
+`schedfinal`, 7 rounds, servermax (cosmos), flash and fair class. `assert_arm` passed on
+every arm; the loader journal shows 106 cosmos and 37 flash starts with two
+`cgroup_init() -12` retries. Medians against cosmos:
+
+| Test | flash | fair class |
+|---|---|---|
+| cpu (stress-ng) | +5.4% noise | +5.9% noise |
+| context switch | -35.3% regression | +80.6% win |
+| fork/exec | -4.2% noise | -20.3% regression |
+| loopback network | +14.7% win | +85.2% win |
+| disk (fio) | -9.2% noise | +27.0% win |
+
+cosmos against flash is a trade, not a loss: it switches contexts 55% faster and gives up
+13% of loopback throughput, with cpu, fork and disk level. The fair class beats both by a
+wide margin on context switching, network and disk, and costs a fifth of fork throughput.
+The first runs' mislabelled arms said the same, so the fair-class result is reproduced.
 
 ### Decision
 
 **scx_cosmos with upstream Server flags (none).** It loads, it is maintained, and on this
 box it measured the same as the flash it replaces. That follows the rule set for this choice:
-when nothing beats the noise floor, pick cosmos. Whether to drop sched_ext for the fair class
-is a separate decision that waits for the clean run.
+when nothing beats the noise floor, pick cosmos. Dropping sched_ext for the fair class would
+gain more on this bench, at a 20% fork cost and against the boot-ordering and ENOMEM work
+built around a sched_ext scheduler; that is the owner's call and is left open.
 
 ### What changed
 
