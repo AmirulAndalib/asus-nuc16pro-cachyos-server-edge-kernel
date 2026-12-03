@@ -505,7 +505,7 @@ fi
 
 msg "configuring sched_ext server mode"
 # Same order as on Ubuntu: scx_loader with scx_cosmos in Server mode first, and the direct unit
-# with the ENOMEM-retrying wrapper (scx_cosmos, then the bpfland, flash, bpfland and lavd
+# with the ENOMEM-retrying wrapper (scx_cosmos, then the bpfland, bpfland and lavd
 # fallbacks) when scx_loader is missing, does not start, or starts without attaching a
 # scheduler (TUNING-FINDINGS section 22).
 install -Dm755 /dev/stdin /usr/local/sbin/scx-servermax-start.sh <<'SCX_WRAPPER'
@@ -577,7 +577,6 @@ try_primary() {
 
 try_primary                       || \
 try scx_bpfland  "-s 20000 -S"    || \
-try scx_flash    ""               || \
 try scx_bpfland  ""               || \
 try scx_lavd     ""               || \
 { echo "no scx scheduler attached, kernel EEVDF remains active"; exit 0; }

@@ -1308,3 +1308,72 @@ same files). With it gone, CachyOS's own `CONFIG_CACHY` slice and migration-cost
 to `fair.c`; `CONFIG_CACHY` is off in this config, so nothing changes at run time.
 `CONFIG_CACHY` is CachyOS's desktop tuning switch: its desktop `linux-cachyos` PKGBUILD sets
 `_cachy_config=yes` and `linux-cachyos-server` sets `no`, so it stays off here.
+
+### Every scheduler against cosmos, then cake confirmed (2026-12-04)
+
+To settle which scheduler is best overall, every sched_ext scheduler that loads on this kernel
+ran against cosmos on seven metrics, five rounds each, arm order rotated, the containers
+running throughout (`nuc16pro-bench.sh schedall`). Two of the metrics are latencies, lower is
+better: `httplat` (p50 of 400 loopback requests to the reverse proxy) and `wakelat` (stress-ng
+`cyclic` p99 SCHED_OTHER wakeup). Every arm was checked to have attached: the loader journal
+shows exactly 35 starts for each of the eight schedulers (7 metrics x 5 rounds). Medians
+against cosmos; a verdict counts only past the noise floor the harness computes from the
+within-arm spread:
+
+| Scheduler | httplat | wakelat | ctxswitch | net | fork | disk | cpu |
+|---|---|---|---|---|---|---|---|
+| flash (retired) | noise | noise | -33.6% | +20.1% | noise | -7.3% | noise |
+| lavd | noise | noise | noise | noise | noise | -36.3% | -20.1% |
+| bpfland | noise | noise | -23.7% | +49.9% | noise | noise | noise |
+| cake | noise | noise | noise | noise | noise | +7.4% | noise |
+| beerland (retired) | noise | noise | noise | +23.2% | noise | noise | noise |
+| pandemonium | noise | noise | -38.3% | -18.7% | -12.4% | -21.5% | noise |
+| p2dq | noise | noise | -49.9% | noise | -14.9% | noise | noise |
+| fair class (EEVDF) | noise | noise | +86.6% | +91.3% | -20.2% | +22.5% | noise |
+
+Positive is better than cosmos on every column (the latency columns are inverted). The
+`httplat` noise floor was about 19%, so this run cannot rank request latency; the dedicated
+latency A/B above remains the evidence there, and it favours cosmos over the fair class.
+
+- Flash and bpfland buy loopback network with context-switch losses. Lavd, pandemonium and
+  p2dq lose outright. The fair class's pattern repeats the earlier runs.
+- Beerland won network with no loss anywhere, the cleanest result of the run. It is excluded
+  on maintenance, not on data: upstream removed it as unmaintained on 2026-11-26
+  (sched-ext/scx 488d8758118a), and the copy on the box is a 2026-11-26 1.1.5 build that no
+  release carries and nothing can rebuild. Flash went the same way the same day.
+- Cake was the only maintained scheduler that won one metric and lost none, and its disk win
+  was marginal (+7.4% against a 6.9% floor). With 56 comparisons in the run, one marginal win
+  is what chance alone produces, so it had to repeat.
+
+The confirmation (`schedcake`, 9 rounds, cosmos and cake only) had its rule printed into the
+log before it started: cake replaces cosmos only if it beats cosmos on disk past the noise
+floor again and loses on none of the seven metrics. All 63 cake arms attached. Result:
+
+- Disk +7.8%, but inside a 44% noise floor: one cake round fell to 692k against cosmos's
+  996k-1074k. The rule failed, so cosmos stays.
+- Fork +26.1%, past its floor, in 8 of 9 rounds.
+- Context switching: cosmos stayed within 1.68M-1.87M; cake swung from 0.85M to 2.70M.
+- Wakeup p99: every cake round (121-145 us) was above the cosmos median (110 us), though
+  the median gap stays under the floor.
+
+Cake is faster at fork and erratic elsewhere; on a box running 92 containers, a scheduler that
+occasionally halves context-switch or disk throughput is the worse bet.
+
+Conclusion: no maintained sched_ext scheduler beats cosmos on any metric without a loss or an
+instability elsewhere, and cosmos beats the fair class on request latency. Cosmos is not the
+best on every single metric (the fair class, bpfland and flash move more loopback traffic), so
+the claim is "best overall here", not "best at everything".
+
+Two side findings:
+
+- Cosmos sometimes fails its first attach with `ops.init_task() failed (-12)` or
+  `ops.cgroup_init() failed (-12)` (ENOMEM): 3 of 319 restarts in the `schedall` run, none
+  of 127 in `schedcake`, and at boot today during the container storm. The loader's retry
+  attached it each time. The direct unit already
+  retries cosmos for this case.
+- Flash and beerland are dropped from the scx build, the updater's install and fallback lists
+  and the release notes. The updater moves leftover copies to
+  `/usr/local/lib/nuc16pro/retired-scx/` instead of deleting them.
+
+Logs: `.claude/max-2026-12-04/bench-logs/schedall-20261204-0949.log` and
+`schedcake-20261204-1147.log` (local, not tracked).

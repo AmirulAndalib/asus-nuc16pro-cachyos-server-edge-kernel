@@ -53,6 +53,7 @@ set -uo pipefail
 ROUNDS="${ROUNDS:-${PAIRS:-5}}"
 NOISE_PCT="${NOISE_PCT:-5}"
 DUR="${DUR:-12}"
+LAT_URL="${LAT_URL:-http://127.0.0.1/}"   # bench_httplat target: any local HTTP endpoint
 DRY="${DRY:-0}"
 SHIPPED_OPS=cosmos   # root/ops prefix of the scheduler profile_servermax configures
 WORKDIR="$(mktemp -d /tmp/nuc16pro-bench.XXXXXX)"
@@ -130,6 +131,7 @@ profile_servermax() {
     # bbr3 on kernels that have it (the shipped default), bbr (v1) on older ones.
     sysctl -qw net.ipv4.tcp_congestion_control=bbr3 2>/dev/null ||
       sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null
+    systemctl reset-failed scx_loader 2>/dev/null   # many arms in a row hit StartLimitBurst=5/10s
     systemctl restart scx_loader 2>/dev/null
   '
   sleep 4   # scx_loader needs a moment to attach scx_cosmos before benchmarking
@@ -143,13 +145,13 @@ profile_scx() {  # profile_scx <scheduler binary>
   profile_servermax
   apply_root "
     printf 'default_sched = \"$1\"\ndefault_mode  = \"Server\"\n' > /etc/scx_loader/config.toml
+    systemctl reset-failed scx_loader 2>/dev/null   # many arms in a row hit StartLimitBurst=5/10s
     systemctl restart scx_loader 2>/dev/null
   "
   sleep 5
   local ops; ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
   case "$ops" in "${1#scx_}"*) ;; *) echo "   $1 did not attach (ops='$ops')" >&2 ;; esac
 }
-profile_flash()    { profile_scx scx_flash; }   # shipped until 2026-12-04, removed upstream
 # The kernel's own fair class (EEVDF) with the servermax tuning: no
 # sched_ext scheduler at all.
 profile_fair() {
@@ -160,7 +162,6 @@ profile_fair() {
 profile_lavd()     { profile_scx scx_lavd; }
 profile_bpfland()  { profile_scx scx_bpfland; }
 profile_p2dq()     { profile_scx scx_p2dq; }
-profile_beerland() { profile_scx scx_beerland; }
 profile_cosmos()   { profile_scx scx_cosmos; }
 profile_rusty()    { profile_scx scx_rusty; }
 profile_cake()     { profile_scx scx_cake; }
@@ -183,6 +184,7 @@ profile_ultimate() {
                net.core.netdev_max_backlog=16384 \
                net.ipv4.tcp_slow_start_after_idle=0 \
                net.ipv4.tcp_notsent_lowat=131072 2>/dev/null
+    systemctl reset-failed scx_loader 2>/dev/null   # many arms in a row hit StartLimitBurst=5/10s
     systemctl restart scx_loader 2>/dev/null
   '
   sleep 4
@@ -281,6 +283,17 @@ bench_net() {    # loopback TCP: exercises the stack, NOT the NIC or the bond
   pkill -f 'iperf3 -s -1 -p 5399' 2>/dev/null || true
 }
 
+bench_httplat() { # request latency, p50 in us: 400 loopback requests to the box's reverse
+                  # proxy. Lower is better. Measures the stack plus proxy, not an application.
+  local i
+  for i in $(seq 1 400); do curl -s -o /dev/null -m 2 -w '%{time_total}\n' "$LAT_URL"; done \
+    | sort -n | awk '{v[NR]=$1} END{if(NR) printf "%d", v[int((NR+1)/2)]*1000000}'
+}
+bench_wakelat() { # SCHED_OTHER wakeup latency, p99 in ns, from a 1 ms timer sleep. Lower is better.
+  timeout $((DUR + 20)) stress-ng --cyclic 1 --cyclic-policy other --cyclic-sleep 1000000 \
+      -t "$DUR" 2>&1 | awk '/cyclic: +99.00%:/{print $6; exit}'
+}
+
 # ------------------------------------------------------------------ runner
 PROFILES="stock servermax ultimate"
 BASE_PROFILE="servermax"   # verdict denominator
@@ -357,7 +370,7 @@ run_bench() { # run_bench <name> <fn> <higher_better>
 main() {
   exec 2>&1   # one stream, so a warning can never be lost to a separately redirected stderr
   # Set before the header so it reports the rounds that actually run.
-  case "${1:-}" in schedfinal|schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;; esac
+  case "${1:-}" in schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;; esac
   echo "==================================================================="
   echo "nuc16pro-bench   host=$(hostname)   kernel=$(uname -r)"
   echo "date=$(date -u +%FT%TZ)   load=$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -365,8 +378,9 @@ main() {
   echo "SCOPE: runtime tuning only, all profiles on this one kernel."
   echo "==================================================================="
   echo
-  if [ "$DRY" = 1 ]; then echo "(DRY=1) profiles: $PROFILES"; trap - EXIT; exit 0; fi
-  for t in stress-ng fio iperf3; do have "$t" || { echo "missing tool: $t"; exit 1; }; done
+  # The profile list is set per mode further down, so a dry run reports only the mode.
+  if [ "$DRY" = 1 ]; then echo "(DRY=1) mode=${1:-all}: header only, nothing switched"; trap - EXIT; exit 0; fi
+  for t in stress-ng fio iperf3 curl; do have "$t" || { echo "missing tool: $t"; exit 1; }; done
 
   case "${1:-all}" in
     selftest) # A-vs-A control: alias ultimate to servermax so both arms are identical.
@@ -382,16 +396,9 @@ main() {
               run_bench zswap-compressor bench_mem 1 ;;
     mem)      run_bench mem bench_mem 1 ;;
     scheds)   # the shipped scheduler (servermax = scx_cosmos) against the others that load here
-              # (p2dq and rusty do not load on 7.3.7; assert_arm would stop the run)
-              PROFILES="servermax flash fair lavd bpfland cake pandemonium"; BASE_PROFILE="servermax"
-              CAND_PROFILE="flash fair lavd bpfland cake pandemonium"
-              run_bench cpu bench_cpu 1
-              run_bench ctxswitch bench_switch 1
-              run_bench fork bench_fork 1
-              run_bench net bench_net 1
-              run_bench disk bench_disk 1 ;;
-    schedfinal) # 2026-12-04: shipped cosmos against flash and the fair class (7 rounds, set in main)
-              PROFILES="servermax flash fair"; BASE_PROFILE="servermax"; CAND_PROFILE="flash fair"
+              # (rusty does not load on this !NUMA kernel; assert_arm would stop the run)
+              PROFILES="servermax fair lavd bpfland cake pandemonium"; BASE_PROFILE="servermax"
+              CAND_PROFILE="fair lavd bpfland cake pandemonium"
               run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
@@ -404,13 +411,38 @@ main() {
               run_bench fork bench_fork 1
               run_bench net bench_net 1
               run_bench disk bench_disk 1 ;;
+    schedall) # every maintained scheduler that loads here, throughput and request latency, against
+              # cosmos (the 2026-12-04 run also had the retired flash and beerland)
+              PROFILES="servermax lavd bpfland cake pandemonium p2dq fair"
+              BASE_PROFILE="servermax"
+              CAND_PROFILE="lavd bpfland cake pandemonium p2dq fair"
+              run_bench httplat bench_httplat 0
+              run_bench wakelat bench_wakelat 0
+              run_bench ctxswitch bench_switch 1
+              run_bench net bench_net 1
+              run_bench fork bench_fork 1
+              run_bench disk bench_disk 1
+              run_bench cpu bench_cpu 1 ;;
+    schedcake) # confirmation of the one schedall result that met the rule: cake's disk win.
+              # The rule is fixed before the run and printed into the log.
+              echo "PRE-REGISTERED RULE: cake replaces cosmos only if it beats cosmos on disk past"
+              echo "the noise floor again AND regresses on none of the 7 metrics. Otherwise cosmos stays."
+              echo
+              PROFILES="servermax cake"; BASE_PROFILE="servermax"; CAND_PROFILE="cake"
+              run_bench httplat bench_httplat 0
+              run_bench wakelat bench_wakelat 0
+              run_bench ctxswitch bench_switch 1
+              run_bench net bench_net 1
+              run_bench fork bench_fork 1
+              run_bench disk bench_disk 1
+              run_bench cpu bench_cpu 1 ;;
     disk)     run_bench disk bench_disk 1 ;;
     all)      run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|schedfinal|schedp2dq|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"

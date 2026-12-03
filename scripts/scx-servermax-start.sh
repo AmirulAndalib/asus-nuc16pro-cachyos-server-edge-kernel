@@ -66,7 +66,6 @@ try_primary() {
 
 try_primary                       || \
 try scx_bpfland  "-s 20000 -S"    || \
-try scx_flash    ""               || \
 try scx_bpfland  ""               || \
 try scx_lavd     ""               || \
 { echo "no scx scheduler attached, kernel EEVDF remains active"; exit 0; }

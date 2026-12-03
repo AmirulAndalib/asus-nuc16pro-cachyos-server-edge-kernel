@@ -154,7 +154,7 @@ jobs:
           test -f dist/SHA256SUMS
           test -f dist/BUILD_MANIFEST
 
-          # scx_flash and scx_beerland are optional: upstream removed them after v1.1.5.
+          # scx_cake and scx_pandemonium are optional; the rest must be in every build.
           for b in scx_cosmos scx_bpfland scx_p2dq scx_rusty scx_lavd scx_loader scxctl; do
             test -x "dist/$b" || { echo "error: dist/$b missing or not executable"; exit 1; }
           done

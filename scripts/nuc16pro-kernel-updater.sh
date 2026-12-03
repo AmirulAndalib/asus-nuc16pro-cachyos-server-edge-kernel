@@ -758,7 +758,7 @@ install_scx_from_release() {
   rm -rf "$scx_work"
   mkdir -p "$scx_work"
 
-  jq -r '.assets[] | select(.name | test("^(scx_cosmos|scx_cake|scx_pandemonium|scx_flash|scx_bpfland|scx_p2dq|scx_rusty|scx_beerland|scx_lavd|scx_loader|scxctl|scx_loader[.]service|org[.]scx[.]Loader[.]service|org[.]scx[.]Loader[.]conf|org[.]scx[.]Loader[.]policy|SHA256SUMS|BUILD_MANIFEST)$")) | .browser_download_url' \
+  jq -r '.assets[] | select(.name | test("^(scx_cosmos|scx_cake|scx_pandemonium|scx_bpfland|scx_p2dq|scx_rusty|scx_lavd|scx_loader|scxctl|scx_loader[.]service|org[.]scx[.]Loader[.]service|org[.]scx[.]Loader[.]conf|org[.]scx[.]Loader[.]policy|SHA256SUMS|BUILD_MANIFEST)$")) | .browser_download_url' \
     "$scx_json" > "$scx_work/urls.txt"
 
   grep -q 'SHA256SUMS' "$scx_work/urls.txt" || { echo "error: no SHA256SUMS asset in $scx_tag"; return 1; }
@@ -776,11 +776,10 @@ install_scx_from_release() {
 
     sha256sum -c SHA256SUMS
 
-    # scx_cosmos is new in the release set and scx_flash/scx_beerland leave it once a release
-    # is built from an scx tag after their upstream removal, so each is installed if present.
-    # At least one scheduler must be there, or the release is broken.
+    # Each scheduler is installed if the release carries it; at least one must be there,
+    # or the release is broken.
     n=0
-    for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd; do
+    for b in scx_cosmos scx_cake scx_pandemonium scx_bpfland scx_p2dq scx_rusty scx_lavd; do
       [ -f "$b" ] || { echo "  note: $b not in $scx_tag assets"; continue; }
       install -Dm755 "$b" "/usr/local/bin/$b"
       n=$((n + 1))
@@ -835,8 +834,20 @@ SCX_ORDER
 SCX_UPDATED=0
 install_scx_from_release || echo "warn: scx install/update failed, existing binaries (if any) kept"
 
+# Upstream removed scx_flash and scx_beerland as unmaintained on 2026-11-26 (sched-ext/scx
+# 488d8758118a for beerland), so no release carries them and nothing would ever update the
+# copies older releases installed. Move them off PATH into an archive rather than delete
+# them: they cannot be rebuilt.
+for b in scx_flash scx_beerland; do
+  if [ -f "/usr/local/bin/$b" ]; then
+    install -d -m755 /usr/local/lib/nuc16pro/retired-scx
+    mv -f "/usr/local/bin/$b" "/usr/local/lib/nuc16pro/retired-scx/$b"
+    echo "retired $b to /usr/local/lib/nuc16pro/retired-scx/"
+  fi
+done
+
 msg "scx binaries"
-for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_rusty scx_beerland scx_lavd scx_loader scxctl; do
+for b in scx_cosmos scx_cake scx_pandemonium scx_bpfland scx_p2dq scx_rusty scx_lavd scx_loader scxctl; do
   if command -v "$b" >/dev/null 2>&1; then
     echo "  found:   $b -> $(command -v "$b")"
   else
@@ -845,13 +856,12 @@ for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_
 done
 
 msg "configuring sched_ext server mode"
-# Primary: scx_cosmos (scx_loader's Server profile passes it no flags). scx_flash was
-#   removed upstream as unmaintained on 2026-11-26; on the 2026-12-03 bench every sched_ext
-#   scheduler that loads here measured within noise of flash, and cosmos is the maintained
-#   general-purpose one (TUNING-FINDINGS section 22). scx_p2dq and scx_rusty from the
-#   current scx build do not load on this kernel, so they are not in the chain.
-#   Falls through to bpfland -s 20000 -S -> flash (while an older release still ships it)
-#   -> bpfland -> lavd if cosmos is absent OR fails to attach.
+# Primary: scx_cosmos (scx_loader's Server profile passes it no flags). On the 2026-12-04
+#   bench of every scheduler that loads here (TUNING-FINDINGS section 22), no maintained
+#   one beat cosmos on any metric without losing on another; p2dq and pandemonium lose on
+#   several, so they are not in the chain. scx_rusty does not load on this !NUMA kernel.
+#   Falls through to bpfland -s 20000 -S -> bpfland -> lavd if cosmos is absent OR fails
+#   to attach.
 #
 # scx_lavd is topology-aware for Panther Lake P/E/LP-E but has a documented E-core
 # over-prioritization issue (observed on Lunar Lake, sibling arch), so it stays last.
@@ -929,7 +939,6 @@ try_primary() {
 
 try_primary                       || \
 try scx_bpfland  "-s 20000 -S"    || \
-try scx_flash    ""               || \
 try scx_bpfland  ""               || \
 try scx_lavd     ""               || \
 { echo "no scx scheduler attached, kernel EEVDF remains active"; exit 0; }
