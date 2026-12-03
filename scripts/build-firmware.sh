@@ -122,6 +122,7 @@ build() {
 
   msg "selecting"
   local source pattern
+  # shellcheck disable=SC2094  # $LIST is only read; basename takes its name, not its contents
   while read -r source pattern; do
     case "$source" in
       ''|'#'*) continue ;;

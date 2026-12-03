@@ -245,7 +245,7 @@ fi
 # The state file can lie if the package was never installed or was purged.
 if [ "$NEED_REBOOT_ONLY" -ne 0 ]; then
   if ! dpkg -l 2>/dev/null | grep -qE "^ii[[:space:]]+linux-image-${TAG_KVER}" && \
-     ! ls /boot/vmlinuz-"${TAG_KVER}"* 2>/dev/null | grep -q .; then
+     ! compgen -G "/boot/vmlinuz-${TAG_KVER}*" >/dev/null; then
     echo "warn: state file says $TAG installed but kernel ${TAG_KVER} not found in dpkg/boot, reinstalling"
     NEED_REBOOT_ONLY=0
   fi
@@ -412,7 +412,9 @@ systemctl restart nuc16pro-servermax-mm.service || true
 if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
   CRYPTTAB_CHANGED=0
   cp -n /etc/crypttab /etc/crypttab.nuc16pro-servermax.bak 2>/dev/null || true
-  while read -r CT_NAME CT_DEV CT_KEY CT_OPTS; do
+  # Loop over a snapshot: the sed below rewrites the file the loop would otherwise be reading.
+  CRYPTTAB_SNAPSHOT="$(cat /etc/crypttab)"
+  while read -r CT_NAME _ CT_KEY CT_OPTS; do
     case "$CT_NAME" in ''|\#*) continue ;; esac
     [ -n "$CT_OPTS" ] || continue
     case "$CT_OPTS" in *no-read-workqueue*) continue ;; esac
@@ -427,7 +429,7 @@ if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
     else
       echo "dm-crypt: $CT_NAME unlocks without a keyfile, flags apply on next boot"
     fi
-  done < /etc/crypttab
+  done <<< "$CRYPTTAB_SNAPSHOT"
   if [ "$CRYPTTAB_CHANGED" = 1 ]; then
     # Root's crypttab entry is consumed from the initramfs, so it has to be rebuilt.
     command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u >/dev/null 2>&1 || true
@@ -957,9 +959,9 @@ fi
 msg "setting grub default"
 
 ALL_TARGET_KERNELS="$(
-  ls /boot/vmlinuz-*cachyos*nuc16pro*servermax* 2>/dev/null |
-    sed 's|/boot/vmlinuz-||' |
-    sort -V
+  for k in /boot/vmlinuz-*cachyos*nuc16pro*servermax*; do
+    if [ -e "$k" ]; then printf '%s\n' "${k#/boot/vmlinuz-}"; fi
+  done | sort -V
 )"
 
 # Pick the kernel matching this release's version (TAG_KVER), not the highest
@@ -1004,7 +1006,7 @@ echo "$TAG" > "$LAST_TAG_FILE"
 
 msg "status"
 dpkg -l | grep -iE 'cachyos|linux-image|linux-headers' || true
-ls -lh /boot | grep -E 'cachyos|vmlinuz|initrd' || true
+find /boot -maxdepth 1 \( -name '*cachyos*' -o -name 'vmlinuz*' -o -name 'initrd*' \) -exec ls -lh {} + 2>/dev/null || true
 
 systemctl status nuc16pro-scx-server.service --no-pager -l | head -60 || true
 systemctl status scx_loader.service --no-pager -l | head -30 2>/dev/null || true

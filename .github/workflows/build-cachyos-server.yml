@@ -327,6 +327,9 @@ jobs:
 
       - name: Build kernel
         if: steps.preflight.outputs.skip != 'true'
+        env:
+          ORACLE_DISTCC: ${{ steps.oracle.outputs.distcc }}
+          ORACLE_REMOTE_CC: ${{ steps.oracle.outputs.remote_cc }}
         run: |
           chmod +x scripts/build-cachyos-server.sh
           mkdir -p dist
@@ -343,8 +346,8 @@ jobs:
             --ulimit nofile=1048576:1048576 \
             -v "$PWD:/work" \
             -v "$KCACHE_HOST:/kcache" \
-            -e KBUILD_DISTCC_HOST="${{ steps.oracle.outputs.distcc }}" \
-            -e KBUILD_REMOTE_CC="${{ steps.oracle.outputs.remote_cc }}" \
+            -e KBUILD_DISTCC_HOST="$ORACLE_DISTCC" \
+            -e KBUILD_REMOTE_CC="$ORACLE_REMOTE_CC" \
             -w /work \
             -e CCACHE_DIR=/kcache/ccache \
             -e CCACHE_MAXSIZE=24G \

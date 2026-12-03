@@ -93,7 +93,7 @@ IP_OK=0; ip -4 addr show bond0 2>/dev/null | grep -qw "$WANT_IP" && IP_OK=1
 PING_OK=0; ping -c3 -W2 "$GW" >/dev/null 2>&1 && PING_OK=1
 echo "== result: bond0_kept_ip=$IP_OK gateway_ping=$PING_OK =="
 grep -iE "Bonding Mode|MII Status|Link Failure|Slave Interface" /proc/net/bonding/bond0 2>/dev/null | head -20
-for n in "${NICS[@]}"; do echo "tx_$n=$(cat /sys/class/net/$n/statistics/tx_packets 2>/dev/null)"; done
+for n in "${NICS[@]}"; do echo "tx_$n=$(cat "/sys/class/net/$n/statistics/tx_packets" 2>/dev/null)"; done
 
 if [ "$IP_OK" = 1 ] && [ "$PING_OK" = 1 ]; then
   systemctl stop nuc16pro-bond-revert.timer 2>/dev/null

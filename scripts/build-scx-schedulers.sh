@@ -110,7 +110,7 @@ done
 
 if [ "${#MISSING[@]}" -gt 0 ]; then
   echo "error: missing expected binaries after build: ${MISSING[*]}"
-  ls -la target/release/ 2>/dev/null | grep -E '^-..x' || true
+  find target/release -maxdepth 1 -type f -perm -u+x -exec ls -la {} + 2>/dev/null || true
   exit 1
 fi
 
