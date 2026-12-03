@@ -114,6 +114,14 @@ date
 uname -a
 
 msg "ensuring tools"
+# apt-daily runs right after boot, so a manual or catch-up run can find the apt lists lock
+# held and die on "Could not get lock" (2026-12-04). Wait up to 10 minutes for the apt and
+# dpkg locks; after that apt runs anyway and reports the real error.
+for _ in $(seq 1 60); do
+  fuser /var/lib/apt/lists/lock /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock >/dev/null 2>&1 || break
+  echo "  waiting for another apt/dpkg process to release its lock"
+  sleep 10
+done
 apt-get update -qq
 apt-get install -y curl jq ca-certificates ethtool lm-sensors zstd iucode-tool
 
