@@ -315,7 +315,7 @@ _check_ym  CONFIG_ZSWAP
 
 # PREEMPT_RT is incompatible with server throughput - fail hard.
 # PREEMPT_BUILD / PREEMPT_DYNAMIC are acceptable: the box boots preempt=lazy and
-# the sched_ext scheduler (scx_flash) makes the placement decisions either way.
+# the sched_ext scheduler (scx_cosmos) makes the placement decisions either way.
 # CachyOS server 7.x uses PREEMPT_BUILD as its base; PREEMPT_NONE_BUILD is
 # not a valid Kconfig symbol in this kernel tree.
 if grep -qE '^CONFIG_PREEMPT_RT=y' .config; then
