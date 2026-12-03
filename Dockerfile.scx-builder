@@ -13,10 +13,14 @@ ENV TZ=Pacific/Auckland
 # 2026-06-21). The build script installs rustup at run time instead, so
 # the toolchain always tracks current stable rather than this image's
 # build-time apt snapshot.
+#
+# clang-22/llvm-22 compile the BPF side (BPF_CLANG in build-scx-schedulers.sh): upstream scx
+# CI builds and tests with LLVM 22, and the archive's default clang 21 miscompiled an arena
+# store in scx_p2dq that the verifier then rejected (2026-12-04).
 RUN apt-get update && \
     apt-get install -y \
       git curl ca-certificates build-essential pkg-config \
-      clang llvm libelf-dev zlib1g-dev libzstd-dev libseccomp-dev \
+      clang llvm clang-22 llvm-22 libelf-dev zlib1g-dev libzstd-dev libseccomp-dev \
       libbpf-dev libcap-ng-dev pahole \
       protobuf-compiler make cmake ninja-build bpftool && \
     apt-get clean && \
