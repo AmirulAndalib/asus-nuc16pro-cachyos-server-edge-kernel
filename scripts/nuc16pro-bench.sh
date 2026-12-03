@@ -355,7 +355,7 @@ run_bench() { # run_bench <name> <fn> <higher_better>
 main() {
   exec 2>&1   # one stream, so a warning can never be lost to a separately redirected stderr
   # Set before the header so it reports the rounds that actually run.
-  [ "${1:-}" = schedfinal ] && ROUNDS="${SCHEDFINAL_ROUNDS:-7}"
+  case "${1:-}" in schedfinal|schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;; esac
   echo "==================================================================="
   echo "nuc16pro-bench   host=$(hostname)   kernel=$(uname -r)"
   echo "date=$(date -u +%FT%TZ)   load=$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -395,13 +395,20 @@ main() {
               run_bench fork bench_fork 1
               run_bench net bench_net 1
               run_bench disk bench_disk 1 ;;
+    schedp2dq) # p2dq built with clang 22 (loads since 2026-12-04) against cosmos and the fair class
+              PROFILES="servermax p2dq fair"; BASE_PROFILE="servermax"; CAND_PROFILE="p2dq fair"
+              run_bench cpu bench_cpu 1
+              run_bench ctxswitch bench_switch 1
+              run_bench fork bench_fork 1
+              run_bench net bench_net 1
+              run_bench disk bench_disk 1 ;;
     disk)     run_bench disk bench_disk 1 ;;
     all)      run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|schedfinal|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedfinal|schedp2dq|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"
