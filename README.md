@@ -120,7 +120,7 @@ The repo publishes three release streams. The on-box updater picks each by its t
 | Stream | Tag | Built by | Contents |
 | ------ | --- | -------- | -------- |
 | Kernel | `v{KERNEL}-cachyos-servermax-nuc16pro-pantherlake-{YYYYMMDD}.{RUN}` | `build-cachyos-server.yml` | `linux-image`, `linux-headers` and `linux-libc-dev` `.deb`s, `SHA256SUMS`, `BUILD_MANIFEST`, and the updater with its sha256 |
-| Schedulers | `scx-v{VERSION}-{YYYYMMDD}.{RUN}` | `build-scx-schedulers.yml` | `scx_flash`, `scx_bpfland`, `scx_p2dq`, `scx_rusty`, `scx_beerland`, `scx_lavd`, `scx_loader`, `scxctl` and their unit, DBus and polkit files |
+| Schedulers | `scx-main-{SHA}-{YYYYMMDD}.{RUN}` | `build-scx-schedulers.yml` | `scx_cosmos`, `scx_bpfland`, `scx_p2dq`, `scx_rusty`, `scx_lavd`, `scx_cake`, `scx_pandemonium`, `scx_loader`, `scxctl` and their unit, DBus and polkit files |
 | Firmware | `fw-{YYYYMMDD}.{RUN}` | `build-firmware.yml` | `nuc16pro-firmware.tar.zst`, file list, upstream versions, `MANIFEST` of source commits and tags, `SHA256SUMS` |
 
 `BUILD_MANIFEST` records what was really built: the optimisation level is read back from the
@@ -193,7 +193,8 @@ The timer runs it daily at 04:00. Each run:
   `linux-image-generic` installed as a fallback.
 - Installs the newest scheduler release and runs `scx_cosmos` through `scx_loader` in Server
   mode, ordered before `docker.service`; falls back to a direct unit with the chain
-  `scx_cosmos`, `scx_bpfland -s 20000 -S`, `scx_flash` (while installed), `scx_bpfland`, `scx_lavd`.
+  `scx_cosmos`, `scx_bpfland -s 20000 -S`, `scx_bpfland`, `scx_lavd`. Copies of the retired
+  `scx_flash` and `scx_beerland` are moved to `/usr/local/lib/nuc16pro/retired-scx/`.
 - Installs the newest firmware release into `/lib/firmware/updates/` and CPU microcode into
   `/lib/firmware/intel-ucode/` when newer (see [Firmware](#firmware)). `NUC16PRO_FIRMWARE=0`
   turns this off.

@@ -13,9 +13,9 @@ SCX_TAG="${SCX_TAG:?SCX_TAG env var required, e.g. v1.1.1}"
 # sched-ext/scx-loader repo and are built in a dedicated step further down. The device's
 # start script still runs a scheduler directly as a fallback if scx_loader is absent.
 # REQUIRED must exist in every tag. OPTIONAL are built only while the tag still has them:
-# upstream removed scx_flash and scx_beerland as unmaintained on 2026-11-26 (after v1.1.5).
+# upstream removed scx_flash and scx_beerland as unmaintained on 2026-11-26, so they are not built.
 SCX_REQUIRED=(scx_cosmos scx_bpfland scx_p2dq scx_rusty scx_lavd)
-SCX_OPTIONAL=(scx_cake scx_pandemonium scx_flash scx_beerland)
+SCX_OPTIONAL=(scx_cake scx_pandemonium)
 
 msg() { echo ":: $*"; }
 
