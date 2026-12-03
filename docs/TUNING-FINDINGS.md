@@ -1168,6 +1168,22 @@ Causes, checked the same day:
   cid-form schedulers. The scx build here now uses clang 22 (`BPF_CLANG`), and p2dq from it
   loads and verifies on this kernel. Reported as sched-ext/scx#4036.
 
+### p2dq, measured for real (2026-12-04)
+
+`schedp2dq`, 7 rounds, cosmos against the clang 22 p2dq and the fair class. The loader
+journal shows 35 p2dq starts, one per arm, none failed. Medians against cosmos:
+
+| Test | p2dq | fair class |
+|---|---|---|
+| cpu (stress-ng) | +1.9% noise | +1.7% noise |
+| context switch | -47.9% regression | +54.8% win |
+| fork/exec | -13.9% regression | -21.2% regression |
+| loopback network | +4.5% noise | +88.5% win |
+| disk (fio) | -37.2% (noise floor 38%) | +20.6% (noise floor 27%) |
+
+p2dq is worse than cosmos on this box and does not join the fallback chain. The fair-class
+result holds for a third run.
+
 ### What the numbers do say
 
 Among schedulers that loaded, nothing differed from flash past the noise floor: cosmos, lavd,
