@@ -55,6 +55,15 @@ for b in "${SCX_OPTIONAL[@]}"; do
   fi
 done
 
+# The BPF programs are compiled by BPF_CLANG (scx_cargo's knob). Use the newest versioned
+# clang the image has, matching upstream CI's LLVM 22; fail rather than fall back silently.
+BPF_CLANG="$(for c in /usr/bin/clang-[0-9]*; do
+  case "${c##*/clang-}" in *[!0-9]*) ;; *) echo "$c" ;; esac
+done | sort -V | tail -1)"
+[ -n "$BPF_CLANG" ] || { echo "error: no versioned clang for BPF in the image"; exit 1; }
+export BPF_CLANG
+echo "BPF compiler: $BPF_CLANG ($("$BPF_CLANG" --version | head -1))"
+
 msg "building: ${SCX_BINARIES[*]}"
 cd "$BUILD"
 PKG_ARGS=()
@@ -136,7 +145,7 @@ sha256sum -- * > SHA256SUMS
 
 msg "build manifest"
 RUST_VER="$(rustc --version)"
-CLANG_VER="$(clang --version 2>/dev/null | head -1 || echo unknown)"
+CLANG_VER="$("$BPF_CLANG" --version 2>/dev/null | head -1 || echo unknown) (BPF_CLANG=$BPF_CLANG)"
 cat > BUILD_MANIFEST << MANIFEST
 SCX_TAG="${SCX_TAG}"
 SCX_COMMIT="${SCX_COMMIT}"

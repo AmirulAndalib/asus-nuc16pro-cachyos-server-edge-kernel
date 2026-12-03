@@ -1156,8 +1156,17 @@ Every arm labelled p2dq or rusty therefore measured the kernel's fair class (EEV
 BORE). This was found only when switching the box to p2dq left it on EEVDF; flash was put
 back within about two minutes.
 
-rusty's CO-RE failure may point at a gap in this kernel's BTF (the 7.3.7 build already had
-`resolve_btfids` trouble, section 21). Not yet checked against the tagged scx 1.1.5 release.
+Causes, checked the same day:
+
+- rusty reads `task_struct.mempolicy`, which exists only with `CONFIG_NUMA`, and this kernel
+  is built without NUMA. Upstream rusty has no `bpf_core_field_exists()` guard there, so it
+  cannot load on any non-NUMA kernel; this kernel's BTF is complete. Reported as
+  sched-ext/scx#4035.
+- p2dq was miscompiled by clang 21: a store in `update_task_pelt()` goes through the raw
+  arena pointer instead of its `addr_space_cast` copy. Upstream builds with clang 22 and
+  documents that older clang mishandles arena memory, but its build-time check covers only
+  cid-form schedulers. The scx build here now uses clang 22 (`BPF_CLANG`), and p2dq from it
+  loads and verifies on this kernel. Reported as sched-ext/scx#4036.
 
 ### What the numbers do say
 
