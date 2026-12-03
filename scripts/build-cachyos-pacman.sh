@@ -52,6 +52,7 @@ grep -q "^pkgbase=\"$PKGBASE\"$" "$P/PKGBUILD" || { echo "error: pkgbase line no
 # Apply the extra patches, then merge the servermax fragment, at the end of prepare(): after
 # CachyOS has applied its own patches and knobs and before the config is saved, so the fragment
 # has the final word and sees any Kconfig options the patches add.
+# shellcheck disable=SC2016  # $startdir and BUILD_FLAGS are written into the PKGBUILD literally
 sed -i '/### Save configuration for later reuse/i\
     echo "Applying the nuc16pro extra patches..."\
     bash "$startdir/nuc16pro-apply-patches.sh" "$startdir/nuc16pro-patches" "$startdir/nuc16pro-patch-report"\

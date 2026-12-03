@@ -26,6 +26,7 @@ LOCK_FILE="/run/nuc16pro-kernel-updater.lock"
 CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0"
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
+# shellcheck source=/dev/null  # the target system's file, not part of this repo
 . /etc/os-release
 case " ${ID:-} ${ID_LIKE:-} " in
   *" cachyos "*|*" arch "*) ;;
@@ -443,6 +444,8 @@ done
 if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
   CRYPTTAB_CHANGED=0
   cp -n /etc/crypttab /etc/crypttab.nuc16pro-servermax.bak 2>/dev/null || true
+  # Loop over a snapshot: the sed below rewrites the file the loop would otherwise be reading.
+  CRYPTTAB_SNAPSHOT="$(cat /etc/crypttab)"
   while read -r CT_NAME _ _ CT_OPTS; do
     case "$CT_NAME" in ''|\#*) continue ;; esac
     [ -n "$CT_OPTS" ] || continue
@@ -450,7 +453,7 @@ if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
     sed -i "s|^\([[:space:]]*${CT_NAME}[[:space:]].*\)\$|\1,no-read-workqueue,no-write-workqueue|" /etc/crypttab
     CRYPTTAB_CHANGED=1
     echo "dm-crypt: $CT_NAME picks up no_read/no_write_workqueue on next boot"
-  done < /etc/crypttab
+  done <<< "$CRYPTTAB_SNAPSHOT"
   [ "$CRYPTTAB_CHANGED" = 1 ] && mkinitcpio -P >/dev/null 2>&1 || true
 fi
 
@@ -524,7 +527,7 @@ try() {
   s="$1"; a="$2"
   command -v "$s" >/dev/null 2>&1 || return 1
   echo "starting $s $a"
-  # word-splitting $a into args is intentional
+  # shellcheck disable=SC2086  # word-splitting $a into args is intentional
   "$s" $a &
   pid=$!
   trap 'kill "$pid" 2>/dev/null' TERM INT
@@ -745,8 +748,8 @@ cg=$(journalctl -b -k 2>/dev/null | grep -ciE 'cgroup_init\(\) failed')
 note "cgroup_init ENOMEM events this boot: $cg (early-boot transient; the scheduler is relaunched until it attaches)"
 
 sec gpu-xe
-[ -d /sys/bus/pci/drivers/xe ] && note "xe driver bound: yes" || flag "xe driver not bound"
-[ -e /dev/dri/renderD128 ] && note "render node: present" || flag "render node /dev/dri/renderD128 missing"
+if [ -d /sys/bus/pci/drivers/xe ]; then note "xe driver bound: yes"; else flag "xe driver not bound"; fi
+if [ -e /dev/dri/renderD128 ]; then note "render node: present"; else flag "render node /dev/dri/renderD128 missing"; fi
 fw=$(journalctl -b -k 2>/dev/null | grep -oE 'GSC firmware from [^ ]+ version [0-9.]+' | tail -1)
 [ -n "$fw" ] && note "$fw"
 if journalctl -b -k 2>/dev/null | grep -q 'PXP requires PTL GSC build'; then
@@ -816,7 +819,7 @@ if systemctl cat gnome-remote-desktop.service >/dev/null 2>&1; then
     [ -e "$f" ] || continue
     [ "$(stat -c %Y "$f" 2>/dev/null || echo 0)" -gt "$bt" ] && nc=$((nc + 1))
   done
-  [ "$nc" -eq 0 ] && note "no RDP daemon crashes since boot" || flag "gnome-remote-desktop crashed $nc time(s) since boot"
+  if [ "$nc" -eq 0 ]; then note "no RDP daemon crashes since boot"; else flag "gnome-remote-desktop crashed $nc time(s) since boot"; fi
 else
   note "gnome-remote-desktop: not installed"
 fi
@@ -1098,8 +1101,10 @@ sec net-steering
 # way: spreading softirq work across the P/E/LP-E cores is a plausible win but was never
 # measured on this box, and section 12 forbids shipping a tuning change on mechanism alone.
 # This section exists so the state is visible the next time someone proposes it.
-for i in $(ls /sys/class/net 2>/dev/null | grep -E '^en'); do
-  rq=$(ls -d /sys/class/net/"$i"/queues/rx-* 2>/dev/null | wc -l)
+for nic in /sys/class/net/en*; do
+  [ -e "$nic" ] || continue
+  i="${nic##*/}"
+  rq=$(find "$nic/queues" -maxdepth 1 -name 'rx-*' 2>/dev/null | wc -l)
   rps=$(cat /sys/class/net/"$i"/queues/rx-0/rps_cpus 2>/dev/null | tr -d ',0')
   if [ -z "$rps" ]; then rps_state="off"; else rps_state="on"; fi
   note "$i: rx queues=${rq} rps=${rps_state}"

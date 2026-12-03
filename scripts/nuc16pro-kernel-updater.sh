@@ -879,7 +879,7 @@ try() {
   s="$1"; a="$2"
   command -v "$s" >/dev/null 2>&1 || return 1
   echo "starting $s $a"
-  # word-splitting $a into args is intentional
+  # shellcheck disable=SC2086  # word-splitting $a into args is intentional
   "$s" $a &
   pid=$!
   trap 'kill "$pid" 2>/dev/null' TERM INT

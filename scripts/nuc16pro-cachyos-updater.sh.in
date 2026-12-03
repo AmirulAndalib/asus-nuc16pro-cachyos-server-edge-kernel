@@ -26,6 +26,7 @@ LOCK_FILE="/run/nuc16pro-kernel-updater.lock"
 CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0"
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
+# shellcheck source=/dev/null  # the target system's file, not part of this repo
 . /etc/os-release
 case " ${ID:-} ${ID_LIKE:-} " in
   *" cachyos "*|*" arch "*) ;;
@@ -218,6 +219,8 @@ done
 if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
   CRYPTTAB_CHANGED=0
   cp -n /etc/crypttab /etc/crypttab.nuc16pro-servermax.bak 2>/dev/null || true
+  # Loop over a snapshot: the sed below rewrites the file the loop would otherwise be reading.
+  CRYPTTAB_SNAPSHOT="$(cat /etc/crypttab)"
   while read -r CT_NAME _ _ CT_OPTS; do
     case "$CT_NAME" in ''|\#*) continue ;; esac
     [ -n "$CT_OPTS" ] || continue
@@ -225,7 +228,7 @@ if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
     sed -i "s|^\([[:space:]]*${CT_NAME}[[:space:]].*\)\$|\1,no-read-workqueue,no-write-workqueue|" /etc/crypttab
     CRYPTTAB_CHANGED=1
     echo "dm-crypt: $CT_NAME picks up no_read/no_write_workqueue on next boot"
-  done < /etc/crypttab
+  done <<< "$CRYPTTAB_SNAPSHOT"
   [ "$CRYPTTAB_CHANGED" = 1 ] && mkinitcpio -P >/dev/null 2>&1 || true
 fi
 
