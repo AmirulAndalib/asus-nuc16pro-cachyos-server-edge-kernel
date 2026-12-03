@@ -174,7 +174,7 @@ MODLOAD
 # CachyOS ships its own udev I/O scheduler rules and, on desktop installs, power-profiles-daemon.
 # Ours must be the single owner of EPP and of the I/O schedulers, as on Ubuntu, so the daemon is
 # masked (systemctl unmask reverses it) and CachyOS's rule is overridden by name. ananicy-cpp is
-# left alone: nothing here has measured it against scx_flash.
+# left alone: nothing here has measured it against the sched_ext scheduler.
 systemctl mask --now power-profiles-daemon.service 2>/dev/null || true
 if [ -f /usr/lib/udev/rules.d/60-ioschedulers.rules ]; then
   ln -sf /dev/null /etc/udev/rules.d/60-ioschedulers.rules
@@ -267,9 +267,10 @@ PLY_NOOP
 fi
 
 msg "configuring sched_ext server mode"
-# Same order as on Ubuntu: scx_loader with scx_flash in Server mode first, and the direct unit
-# with the ENOMEM-retrying wrapper (scx_flash, then the bpfland, p2dq, rusty, beerland and lavd
-# fallbacks) when scx_loader is missing or does not start.
+# Same order as on Ubuntu: scx_loader with scx_cosmos in Server mode first, and the direct unit
+# with the ENOMEM-retrying wrapper (scx_cosmos, then the bpfland, flash, bpfland and lavd
+# fallbacks) when scx_loader is missing, does not start, or starts without attaching a
+# scheduler (TUNING-FINDINGS section 22).
 install -Dm755 /dev/stdin /usr/local/sbin/scx-servermax-start.sh <<'SCX_WRAPPER'
 @@FILE:scripts/scx-servermax-start.sh@@
 SCX_WRAPPER
@@ -278,20 +279,44 @@ install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-scx-server.service <<'SCX
 @@FILE:systemd/nuc16pro-scx-server.service@@
 SCX_SVC
 
+# scx_loader stays active when its scheduler fails to load, so check sched_ext itself and
+# hand over to the direct unit when nothing attached.
+scx_attached_within() {  # scx_attached_within <seconds>
+  n=0
+  while [ "$n" -lt "$1" ]; do
+    [ "$(cat /sys/kernel/sched_ext/state 2>/dev/null)" = enabled ] && return 0
+    sleep 1
+    n=$((n + 1))
+  done
+  return 1
+}
+
 systemctl daemon-reload
 if systemctl cat scx_loader.service >/dev/null 2>&1; then
   install -Dm644 /dev/stdin /etc/systemd/system/scx_loader.service.d/10-nuc16pro-boot-order.conf <<'SCX_ORDER'
 @@FILE:systemd/scx_loader-boot-order.conf@@
 SCX_ORDER
-  install -Dm644 /dev/stdin /etc/scx_loader/config.toml <<'SCX_CFG'
-default_sched = "scx_flash"
-default_mode  = "Server"
-SCX_CFG
+  mkdir -p /etc/scx_loader
+  SCX_CFG='default_sched = "scx_cosmos"
+default_mode  = "Server"'
+  SCX_CFG_CHANGED=0
+  if [ "$(cat /etc/scx_loader/config.toml 2>/dev/null)" != "$SCX_CFG" ]; then
+    printf '%s\n' "$SCX_CFG" > /etc/scx_loader/config.toml
+    SCX_CFG_CHANGED=1
+  fi
   systemctl daemon-reload
   systemctl stop nuc16pro-scx-server.service 2>/dev/null || true
   if systemctl enable --now scx_loader.service && systemctl is-active --quiet scx_loader.service; then
     systemctl disable nuc16pro-scx-server.service 2>/dev/null || true
-    echo "scx_loader active"
+    # enable --now leaves a running loader on its old scheduler; a changed default needs a restart.
+    [ "$SCX_CFG_CHANGED" -eq 1 ] && { systemctl restart scx_loader.service || true; }
+    if scx_attached_within 20; then
+      echo "scx_loader active, sched_ext: $(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
+    else
+      echo "warn: scx_loader is up but no scheduler attached within 20s; using the direct scx service"
+      systemctl disable --now scx_loader.service 2>/dev/null || true
+      systemctl enable --now nuc16pro-scx-server.service || true
+    fi
   else
     echo "warn: scx_loader.service failed to start; using the direct scx service"
     systemctl enable --now nuc16pro-scx-server.service || true

@@ -59,7 +59,8 @@ sudo NUC16PRO_SYSUPGRADE=1 bash nuc16pro-cachyos-updater.sh            # pacman 
 The updater never runs a partial upgrade: packages go in with `pacman -S --needed` and no `-y`.
 It masks `power-profiles-daemon` (as on Ubuntu, so EPP has one owner) and overrides CachyOS's
 `60-ioschedulers.rules` with a `/dev/null` link so the repo's ADIOS/BFQ rule is the only one.
-`ananicy-cpp` is left running: nothing here has measured it against scx_flash.
+`ananicy-cpp` is left running: nothing here has measured it against the sched_ext scheduler
+(`scx_cosmos` since 2026-12-04).
 
 ## What has been tested, and what has not
 

@@ -1,0 +1,71 @@
+#!/bin/sh
+# kbci-gate: the only command the CI key can run on the Oracle host (authorized_keys forces it).
+#
+#   ping             -> "pong"
+#   version          -> the helper's clang version line (the builder compares it with its own)
+#   cache-get <key>  -> tar stream of /srv/kbuild-cache/<key> on stdout (never ccache.conf)
+#   cache-put <key>  -> tar stream on stdin, merged into /srv/kbuild-cache/<key>, then trimmed
+#
+# distcc does not come through here: the key may also open one tunnel, to 127.0.0.1:3632, where
+# the kbuild-helper container's distccd listens (permitopen in authorized_keys). That container
+# has no access to the cache.
+#
+# Runs as kbci, which owns the cache and nothing else. No sudo. An upload is unpacked into a
+# fresh directory first and refused whole if it holds anything but plain files and directories,
+# so a symlink can never be planted to steer a later write outside the cache. ccache and lld's
+# ThinLTO cache are content-addressed, so merging a newer upload over an older tree is safe.
+set -eu
+
+CACHE_ROOT=/srv/kbuild-cache
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+key_of() {
+  k="${1#* }"
+  case "$k" in
+    *[!a-z0-9.-]*|''|.*) echo "kbci-gate: bad cache key" >&2; exit 2 ;;
+  esac
+  [ "${#k}" -le 64 ] || { echo "kbci-gate: cache key too long" >&2; exit 2; }
+  printf '%s' "$k"
+}
+
+trim() {  # keep the tree within what the GitHub runner pulls and holds
+  d="$CACHE_ROOT/$1"
+  if [ -d "$d/ccache" ]; then
+    ccache -d "$d/ccache" --max-size 24G --cleanup >/dev/null
+    rm -f "$d/ccache/ccache.conf"
+  fi
+  [ -d "$d/thinlto" ] && find -P "$d/thinlto" -xdev -type f -mtime +14 -delete
+  du -sh "$d"
+}
+
+case "$cmd" in
+  ping)
+    echo pong ;;
+  version)
+    exec cat /etc/kbuild-helper.version ;;
+  "cache-get "*)
+    k="$(key_of "$cmd")"
+    mkdir -p "$CACHE_ROOT/$k"
+    exec tar -C "$CACHE_ROOT/$k" --exclude=./ccache/ccache.conf -cf - . ;;
+  "cache-put "*)
+    k="$(key_of "$cmd")"
+    mkdir -p "$CACHE_ROOT/$k"
+    in="$(mktemp -d "$CACHE_ROOT/.incoming.XXXXXX")"
+    trap 'rm -rf "$in"' EXIT
+    tar -C "$in" --no-same-owner --no-same-permissions -xf -
+    if [ -n "$(find -P "$in" ! -type f ! -type d -print -quit)" ]; then
+      echo "kbci-gate: upload refused: it holds links or special files" >&2
+      exit 3
+    fi
+    rm -f "$in/ccache/ccache.conf"
+    # Belt and braces: the destination must hold no links either (install.sh clears them).
+    if [ -n "$(find -P "$CACHE_ROOT/$k" -xdev ! -type f ! -type d -print -quit)" ]; then
+      echo "kbci-gate: cache tree holds links or special files; refusing to merge" >&2
+      exit 3
+    fi
+    cp -R --no-dereference --remove-destination "$in/." "$CACHE_ROOT/$k/"
+    trim "$k" ;;
+  *)
+    echo "kbci-gate: command not allowed" >&2
+    exit 1 ;;
+esac

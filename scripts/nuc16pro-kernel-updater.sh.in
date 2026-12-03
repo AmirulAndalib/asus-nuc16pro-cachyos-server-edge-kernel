@@ -551,7 +551,7 @@ install_scx_from_release() {
       [ -f org.scx.Loader.service ] && install -Dm644 org.scx.Loader.service /usr/share/dbus-1/system-services/org.scx.Loader.service
       [ -f org.scx.Loader.conf ]    && install -Dm644 org.scx.Loader.conf    /usr/share/dbus-1/system.d/org.scx.Loader.conf
       [ -f org.scx.Loader.policy ]  && install -Dm644 org.scx.Loader.policy  /usr/share/polkit-1/actions/org.scx.Loader.policy
-      # Boot-order drop-in: attach scx_flash before the docker container storm (the
+      # Boot-order drop-in: attach the scheduler before the docker container storm (the
       # guarantee the direct nuc16pro-scx-server.service carried). Kept as a .d/
       # override because the line above overwrites the upstream unit each run.
       install -Dm644 /dev/stdin /etc/systemd/system/scx_loader.service.d/10-nuc16pro-boot-order.conf <<'SCX_ORDER'
@@ -578,11 +578,13 @@ for b in scx_cosmos scx_cake scx_pandemonium scx_flash scx_bpfland scx_p2dq scx_
 done
 
 msg "configuring sched_ext server mode"
-# Primary: scx_flash (EDF + dynamic latency weights - prioritizes latency-sensitive
-#   tasks that yield early, deprioritizes batch tasks that burn their full slice; well
-#   matched to Plex transcode running alongside interactive streaming + networking).
-#   Falls through to scx_bpfland -s 20000 -S (proven) if flash is absent OR fails to
-#   attach, then p2dq -> bpfland(no args) -> rusty -> beerland -> lavd.
+# Primary: scx_cosmos (scx_loader's Server profile passes it no flags). scx_flash was
+#   removed upstream as unmaintained on 2026-11-26; on the 2026-12-03 bench every sched_ext
+#   scheduler that loads here measured within noise of flash, and cosmos is the maintained
+#   general-purpose one (TUNING-FINDINGS section 22). scx_p2dq and scx_rusty from the
+#   current scx build do not load on this kernel, so they are not in the chain.
+#   Falls through to bpfland -s 20000 -S -> flash (while an older release still ships it)
+#   -> bpfland -> lavd if cosmos is absent OR fails to attach.
 #
 # scx_lavd is topology-aware for Panther Lake P/E/LP-E but has a documented E-core
 # over-prioritization issue (observed on Lunar Lake, sibling arch), so it stays last.
@@ -599,14 +601,41 @@ install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-scx-server.service <<'SCX
 @@FILE:systemd/nuc16pro-scx-server.service@@
 SCX_SVC
 
+# scx_loader stays active even when its scheduler fails to load (it gives up after five
+# attempts and idles), so "the unit is active" does not mean "a scheduler is attached".
+# 2026-12-04: a scheduler rejected by the BPF verifier left the box on EEVDF under an
+# active loader. Check sched_ext itself, and hand over to the direct unit, whose chain
+# tries the next scheduler, when nothing attached.
+scx_attached_within() {  # scx_attached_within <seconds>
+  n=0
+  while [ "$n" -lt "$1" ]; do
+    [ "$(cat /sys/kernel/sched_ext/state 2>/dev/null)" = enabled ] && return 0
+    sleep 1
+    n=$((n + 1))
+  done
+  return 1
+}
+scx_loader_or_direct() {
+  if scx_attached_within 20; then
+    echo "sched_ext: $(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
+    return 0
+  fi
+  echo "warn: scx_loader is up but no scheduler attached within 20s; handing sched_ext to the direct scx service"
+  systemctl disable --now scx_loader.service 2>/dev/null || true
+  systemctl enable --now nuc16pro-scx-server.service || true
+}
+
 # prefer scx_loader when available (handles kernel upgrades without service restart)
 systemctl daemon-reload
 if systemctl cat scx_loader.service >/dev/null 2>&1; then
   mkdir -p /etc/scx_loader
-  cat > /etc/scx_loader/config.toml <<'SCX_CFG'
-default_sched = "scx_flash"
-default_mode  = "Server"
-SCX_CFG
+  SCX_CFG='default_sched = "scx_cosmos"
+default_mode  = "Server"'
+  SCX_CFG_CHANGED=0
+  if [ "$(cat /etc/scx_loader/config.toml 2>/dev/null)" != "$SCX_CFG" ]; then
+    printf '%s\n' "$SCX_CFG" > /etc/scx_loader/config.toml
+    SCX_CFG_CHANGED=1
+  fi
   systemctl reload dbus 2>/dev/null || true   # apply org.scx.Loader.conf policy (reload, not restart)
   systemctl daemon-reload
   # Release sched_ext from the direct service before scx_loader attaches (only one
@@ -615,7 +644,14 @@ SCX_CFG
   systemctl stop nuc16pro-scx-server.service 2>/dev/null || true
   if systemctl enable --now scx_loader.service && systemctl is-active --quiet scx_loader.service; then
     systemctl disable nuc16pro-scx-server.service 2>/dev/null || true
+    # enable --now leaves an already running loader on the scheduler it started with, so a
+    # changed default_sched only takes effect after a restart.
+    if [ "$SCX_CFG_CHANGED" -eq 1 ]; then
+      echo "scx_loader config changed, restarting it"
+      systemctl restart scx_loader.service || true
+    fi
     echo "scx_loader active (scxctl available)"
+    scx_loader_or_direct
   else
     echo "warn: scx_loader.service failed to start; reverting to direct scx service"
     systemctl enable --now nuc16pro-scx-server.service || true
@@ -639,6 +675,7 @@ if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
     # redundant launcher, so the fallback never ran and scx_loader kept the old binary loaded.
     if systemctl is-enabled --quiet scx_loader.service 2>/dev/null; then
       systemctl restart scx_loader.service || true
+      scx_loader_or_direct
     else
       systemctl restart nuc16pro-scx-server.service || true
     fi
@@ -824,7 +861,7 @@ done
 #   was rejected and the kernel ran 'full'. preempt=lazy IS honored (verified at cold
 #   boot) and is the throughput-lean server pick: fair-class tasks run fuller slices
 #   while RT-class threaded IRQs still preempt immediately (low latency). The sched_ext
-#   scheduler (scx_flash) makes the real placement decisions regardless. Runtime-switchable
+#   scheduler (scx_cosmos) makes the real placement decisions regardless. Runtime-switchable
 #   via /sys/kernel/debug/sched/preempt.
 # mitigations=auto: keep CPU vulnerability mitigations on (box is internet-exposed).
 # No i915.enable_guc=3: Panther Lake iGPU uses xe driver, not i915

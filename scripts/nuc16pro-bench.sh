@@ -11,7 +11,7 @@
 #
 # WHAT IT COMPARES
 #   stock      kernel-default tuning: EEVDF, PMD-only THP, mq-deadline, distro sysctls
-#   servermax  what this repo ships today: scx_flash, mTHP 16/32/64, ADIOS, tuned sysctls
+#   servermax  what this repo ships today: scx_cosmos, mTHP 16/32/64, ADIOS, tuned sysctls
 #   ultimate   servermax plus the candidates under test this round
 #
 # SCOPE LIMIT, STATED HONESTLY
@@ -53,6 +53,7 @@ ROUNDS="${ROUNDS:-${PAIRS:-5}}"
 NOISE_PCT="${NOISE_PCT:-5}"
 DUR="${DUR:-12}"
 DRY="${DRY:-0}"
+SHIPPED_OPS=cosmos   # root/ops prefix of the scheduler profile_servermax configures
 WORKDIR="$(mktemp -d /tmp/nuc16pro-bench.XXXXXX)"
 RESULTS="$WORKDIR/results"; mkdir -p "$RESULTS"
 
@@ -110,7 +111,7 @@ profile_stock() {
 
 profile_servermax() {
   apply_root '
-    printf "default_sched = \"scx_flash\"\ndefault_mode  = \"Server\"\n" > /etc/scx_loader/config.toml
+    printf "default_sched = \"scx_cosmos\"\ndefault_mode  = \"Server\"\n" > /etc/scx_loader/config.toml
     for o in 16 32 64; do echo always > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     for o in 128 256 512 1024; do echo never > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     echo inherit > /sys/kernel/mm/transparent_hugepage/hugepages-2048kB/enabled 2>/dev/null
@@ -130,12 +131,12 @@ profile_servermax() {
       sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null
     systemctl restart scx_loader 2>/dev/null
   '
-  sleep 4   # scx_loader needs a moment to attach scx_flash before benchmarking
+  sleep 4   # scx_loader needs a moment to attach scx_cosmos before benchmarking
 }
 
 # Whole-scheduler comparison: servermax tuning with scx_loader running another sched_ext
 # scheduler in the same Server mode, so each gets the flags its upstream loader profile
-# gives it for servers. profile_servermax rewrites the config back to scx_flash, so the exit
+# gives it for servers. profile_servermax rewrites the config back to scx_cosmos, so the exit
 # trap always lands back on the shipped scheduler.
 profile_scx() {  # profile_scx <scheduler binary>
   profile_servermax
@@ -147,7 +148,14 @@ profile_scx() {  # profile_scx <scheduler binary>
   local ops; ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
   case "$ops" in "${1#scx_}"*) ;; *) echo "   $1 did not attach (ops='$ops')" >&2 ;; esac
 }
-profile_flash()    { profile_servermax; }
+profile_flash()    { profile_scx scx_flash; }   # shipped until 2026-12-04, removed upstream
+# The kernel's own fair class (EEVDF plus the BORE patch) with the servermax tuning: no
+# sched_ext scheduler at all.
+profile_fair() {
+  profile_servermax
+  apply_root 'systemctl stop scx_loader 2>/dev/null'
+  sleep 3
+}
 profile_lavd()     { profile_scx scx_lavd; }
 profile_bpfland()  { profile_scx scx_bpfland; }
 profile_p2dq()     { profile_scx scx_p2dq; }
@@ -159,7 +167,7 @@ profile_pandemonium() { profile_scx scx_pandemonium; }
 
 profile_ultimate() {
   apply_root '
-    printf "default_sched = \"scx_flash\"\ndefault_mode  = \"Server\"\n\n[scheds.flash]\nserver_mode = [\"-s\", \"3000\", \"-l\", \"20000\"]\n" > /etc/scx_loader/config.toml
+    printf "default_sched = \"scx_cosmos\"\ndefault_mode  = \"Server\"\n" > /etc/scx_loader/config.toml
     for o in 16 32 64; do echo always > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     for o in 128 256 512 1024; do echo never > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     echo inherit > /sys/kernel/mm/transparent_hugepage/hugepages-2048kB/enabled 2>/dev/null
@@ -179,10 +187,40 @@ profile_ultimate() {
   sleep 4
 }
 
+# The sched_ext scheduler each arm must be running, by its root/ops prefix; "none" means the
+# fair class. A scheduler that fails to load leaves the box on the fair class with
+# scx_loader still active, so without this check an arm silently measures EEVDF under
+# another scheduler's name (2026-12-04: every p2dq and rusty arm did exactly that).
+arm_sched() {
+  case "$1" in
+    stock|fair) echo none ;;
+    servermax|ultimate|zstd|lz4) echo "$SHIPPED_OPS" ;;
+    *) echo "$1" ;;
+  esac
+}
+assert_arm() {  # assert_arm <profile>; exits the run (the trap restores servermax) on mismatch
+  local want state ops i
+  want="$(arm_sched "$1")"
+  for i in $(seq 1 20); do
+    state="$(cat /sys/kernel/sched_ext/state 2>/dev/null)"
+    ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
+    if [ "$want" = none ]; then
+      [ "$state" = disabled ] && return 0
+    else
+      case "$state:$ops" in "enabled:$want"*) return 0 ;; esac
+    fi
+    sleep 1
+  done
+  echo
+  echo "FATAL: arm '$1' needs scheduler '$want' but sched_ext state='$state' ops='$ops'." >&2
+  echo "       Aborting so no result is filed under the wrong scheduler." >&2
+  exit 3
+}
+
 verify_servermax() {
   local ok=0
   local ops; ops=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)
-  case "$ops" in flash*) ;; *) echo "   scx NOT attached (ops='$ops')"; ok=1 ;; esac
+  case "$ops" in "$SHIPPED_OPS"*) ;; *) echo "   scx NOT attached (ops='$ops')"; ok=1 ;; esac
   local t16; t16=$(sed -n 's/.*\[\([a-z]*\)\].*/\1/p' /sys/kernel/mm/transparent_hugepage/hugepages-16kB/enabled 2>/dev/null)
   [ "$t16" = always ] || { echo "   mTHP 16k is '$t16' not always"; ok=1; }
   local sch; sch=$(sed -n 's/.*\[\([a-z-]*\)\].*/\1/p' /sys/block/nvme0n1/queue/scheduler 2>/dev/null)
@@ -272,6 +310,7 @@ run_bench() { # run_bench <name> <fn> <higher_better>
     printf '  round %d/%d: ' "$r" "$ROUNDS"
     for p in $(rotate_profiles "$((r - 1))" $PROFILES); do
       "profile_$p" >/dev/null 2>&1
+      assert_arm "$p"
       sleep 1
       local v; v="$($fn)"; [ -n "$v" ] || v=0
       printf '%s=%s ' "$p" "$v"
@@ -314,6 +353,9 @@ run_bench() { # run_bench <name> <fn> <higher_better>
 }
 
 main() {
+  exec 2>&1   # one stream, so a warning can never be lost to a separately redirected stderr
+  # Set before the header so it reports the rounds that actually run.
+  [ "${1:-}" = schedfinal ] && ROUNDS="${SCHEDFINAL_ROUNDS:-7}"
   echo "==================================================================="
   echo "nuc16pro-bench   host=$(hostname)   kernel=$(uname -r)"
   echo "date=$(date -u +%FT%TZ)   load=$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -337,9 +379,17 @@ main() {
               PROFILES="zstd lz4"; BASE_PROFILE="zstd"; CAND_PROFILE="lz4"
               run_bench zswap-compressor bench_mem 1 ;;
     mem)      run_bench mem bench_mem 1 ;;
-    scheds)   # scx_flash (shipped) against the other sched_ext schedulers, same tuning otherwise
-              PROFILES="flash cosmos lavd bpfland p2dq rusty cake pandemonium"; BASE_PROFILE="flash"
-              CAND_PROFILE="cosmos lavd bpfland p2dq rusty cake pandemonium"
+    scheds)   # the shipped scheduler (servermax = scx_cosmos) against the others that load here
+              # (p2dq and rusty do not load on 7.3.7; assert_arm would stop the run)
+              PROFILES="servermax flash fair lavd bpfland cake pandemonium"; BASE_PROFILE="servermax"
+              CAND_PROFILE="flash fair lavd bpfland cake pandemonium"
+              run_bench cpu bench_cpu 1
+              run_bench ctxswitch bench_switch 1
+              run_bench fork bench_fork 1
+              run_bench net bench_net 1
+              run_bench disk bench_disk 1 ;;
+    schedfinal) # 2026-12-04: shipped cosmos against flash and the fair class (7 rounds, set in main)
+              PROFILES="servermax flash fair"; BASE_PROFILE="servermax"; CAND_PROFILE="flash fair"
               run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
@@ -351,7 +401,7 @@ main() {
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedfinal|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"

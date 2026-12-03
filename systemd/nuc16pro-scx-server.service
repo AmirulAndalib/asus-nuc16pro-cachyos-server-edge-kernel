@@ -10,8 +10,8 @@ Documentation=https://github.com/sched-ext/scx
 # incrementally as it starts. After=basic.target keeps /usr/local/bin and the cgroup
 # hierarchy ready; Before=docker.service makes scx's ExecStart fire before dockerd's. This is
 # a SOFT order, not a hard gate: Type=simple marks the unit started at fork, so docker is not
-# held until flash has attached - in practice flash wins because docker also waits on
-# network-online.target (~13-14s in) while flash attaches in ~1s (a few s more if attempt 1
+# held until the scheduler has attached - in practice it wins because docker also waits on
+# network-online.target (~13-14s in) while it attaches in ~1s (a few s more if attempt 1
 # hits the early-boot ENOMEM and retries), and the try_primary retry below covers any miss.
 # (Was After=multi-user.target, which fired the unit ~68s in, mid-storm, behind a
 # plymouth-gated target, and left a queued-but-unrun start job.)

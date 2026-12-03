@@ -535,6 +535,12 @@ want of a measurement. It now has one, and the answer is that a 3000us slice buy
 here. The `[scheds.flash] server_mode` array stays absent, and that is now a measured
 decision rather than an open question.
 
+Correction (2026-12-04): that slice result does not stand. scx_loader looks up per-scheduler
+flags by the full binary name (`[scheds.scx_flash]`), so the `[scheds.flash]` table the bench
+wrote was ignored and the "ultimate" arm ran flash with its default flags, the same as
+servermax. The scheduler half of this comparison was A against A. Section 22 replaces flash
+altogether, so the question is closed rather than reopened.
+
 **The binding constraint is no longer any kernel knob: it is measurement noise.** The
 within-profile spread on this box ranges from 9% (loopback) to 33% (context switch) while it
 serves live traffic. Any tuning change worth less than roughly a third of a context-switch
@@ -1104,11 +1110,97 @@ change (2026-12-02 04:27: TCP retransmits 0.65% of segments, 0 OOM kills, THP fa
 
 - `mitigations=off`: the box is internet-facing.
 - AppArmor stays out of the LSM list: it was never on, and the owner chose to leave it.
-- Project C and other scheduler replacements: `scx_flash` runs the box, and the fair class
-  (EEVDF plus BORE) is only the fallback.
+- Project C and other scheduler replacements: a sched_ext scheduler runs the box
+  (`scx_cosmos` since section 22), and the fair class (EEVDF plus BORE) is only the fallback.
 
 ### Re-checking
 
 These sources are re-checked monthly or on a deep audit, for both `master` and `beta/cachyos`.
 The list, where each one lives, and the test method are kept in the maintainer's notes; the
 method is in [patches/README.md](../patches/README.md#updating-a-patch).
+
+## 22. The scheduler moves from scx_flash to scx_cosmos (2026-12-04)
+
+`scx_flash` ran this box until now. Upstream removed it as unmaintained on 2026-11-26
+(sched-ext/scx, "scx_flash: Remove unmaintained scheduler"), and the scx releases here are
+built from `main`, so a coming release ships without it. The replacement had to load here,
+and had to be no worse than flash.
+
+### Method
+
+`scripts/nuc16pro-bench.sh` on kernel 7.3.7, servermax tuning on every arm, only the
+scheduler changing. Each scheduler ran through `scx_loader` in Server mode, so it got the
+flags its upstream loader profile gives servers. Rounds rotate the profile order; verdicts
+use the median against the within-profile spread. The box served its 92 containers
+throughout.
+
+1. `scheds` (2026-12-03): flash, cosmos, lavd, bpfland, p2dq, rusty, cake, pandemonium,
+   5 rounds of 12 s for cpu, ctxswitch, fork, net and disk.
+2. `schedfinal` (2026-12-04): flash, p2dq, p2dq with `--sched-mode performance
+   --cpu-priority true`, rusty, 7 rounds.
+
+### Two schedulers never ran
+
+`scx_p2dq` and `scx_rusty` from the current scx build (scx-main-99c1c903, binaries 1.1.5) do
+not load on this kernel:
+
+- p2dq: `prog 'p2dq_stopping': failed to load: -EACCES`; the verifier reports
+  `invalid dereference of R9 (an integer scalar)` at `if (!taskc->pelt_last_update_time)`.
+- rusty: `prog 'rusty_set_cpumask': failed to load: -EINVAL`, `<invalid CO-RE relocation>`.
+
+`scx_loader` tried each five times, gave up, and stayed active with nothing attached. The
+journal shows it: 475 starts of p2dq and 300 of rusty, every one failed, against exactly 25
+starts (one per arm) for cosmos, lavd, bpfland, cake and pandemonium. The harness checked the
+attach, but `run_bench` sent profile output to `/dev/null`, so the warning was discarded.
+Every arm labelled p2dq or rusty therefore measured the kernel's fair class (EEVDF plus
+BORE). This was found only when switching the box to p2dq left it on EEVDF; flash was put
+back within about two minutes.
+
+rusty's CO-RE failure may point at a gap in this kernel's BTF (the 7.3.7 build already had
+`resolve_btfids` trouble, section 21). Not yet checked against the tagged scx 1.1.5 release.
+
+### What the numbers do say
+
+Among schedulers that loaded, nothing differed from flash past the noise floor: cosmos, lavd,
+bpfland and cake got a NOISE verdict on every test, and pandemonium lost 23% on network.
+
+The mislabelled arms are a fair-class measurement with servermax tuning. Against flash,
+schedfinal medians:
+
+| Test | fair class vs flash | Verdict |
+|---|---|---|
+| cpu (stress-ng) | -1 to -6% | noise |
+| context switch | about +140% | win |
+| fork/exec | about -15.5% | regression (floor 3%) |
+| loopback network | about +60% | win |
+| disk (fio) | +24 to +31% | win |
+
+That contradicts section 16, where flash led EEVDF on context switching. Those arms also ran
+with no proof of which scheduler was live and with the loader's retries inside the
+measurement window, so it is not acted on yet. A clean three-way run (cosmos, flash, fair
+class) with the fixed harness settles it.
+
+### Decision
+
+**scx_cosmos with upstream Server flags (none).** It loads, it is maintained, and on this
+box it measured the same as the flash it replaces. That follows the rule set for this choice:
+when nothing beats the noise floor, pick cosmos. Whether to drop sched_ext for the fair class
+is a separate decision that waits for the clean run.
+
+### What changed
+
+- Updater: `scx_loader` `default_sched = "scx_cosmos"`. The direct-unit chain is cosmos (with
+  the 8-attempt boot retry), then bpfland `-s 20000 -S`, flash while an older release still
+  installs it, bpfland, lavd. p2dq and rusty leave the chain until they load here.
+- Updater: a changed loader config now restarts the loader (`enable --now` left a running
+  loader on its old scheduler), and after the loader starts it must show
+  `/sys/kernel/sched_ext/state` = `enabled` within 20 s, or sched_ext is handed to the direct
+  unit.
+- Bench: `servermax` means cosmos; new `flash` and `fair` arms; `assert_arm` stops the run if
+  an arm is not running the scheduler it is named for; stderr is merged into stdout.
+
+### Bench defect found on the way
+
+The section 16 "ultimate" profile wrote `[scheds.flash]`. scx_loader keys that table by the
+full binary name (`get_scx_flags_for_mode` in scx-loader `crates/scx_loader/src/config.rs`),
+so the override never applied; see the correction in section 16.

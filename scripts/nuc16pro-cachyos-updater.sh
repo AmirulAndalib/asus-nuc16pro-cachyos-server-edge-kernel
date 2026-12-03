@@ -222,7 +222,7 @@ MODLOAD
 # CachyOS ships its own udev I/O scheduler rules and, on desktop installs, power-profiles-daemon.
 # Ours must be the single owner of EPP and of the I/O schedulers, as on Ubuntu, so the daemon is
 # masked (systemctl unmask reverses it) and CachyOS's rule is overridden by name. ananicy-cpp is
-# left alone: nothing here has measured it against scx_flash.
+# left alone: nothing here has measured it against the sched_ext scheduler.
 systemctl mask --now power-profiles-daemon.service 2>/dev/null || true
 if [ -f /usr/lib/udev/rules.d/60-ioschedulers.rules ]; then
   ln -sf /dev/null /etc/udev/rules.d/60-ioschedulers.rules
@@ -501,9 +501,10 @@ PLY_NOOP
 fi
 
 msg "configuring sched_ext server mode"
-# Same order as on Ubuntu: scx_loader with scx_flash in Server mode first, and the direct unit
-# with the ENOMEM-retrying wrapper (scx_flash, then the bpfland, p2dq, rusty, beerland and lavd
-# fallbacks) when scx_loader is missing or does not start.
+# Same order as on Ubuntu: scx_loader with scx_cosmos in Server mode first, and the direct unit
+# with the ENOMEM-retrying wrapper (scx_cosmos, then the bpfland, flash, bpfland and lavd
+# fallbacks) when scx_loader is missing, does not start, or starts without attaching a
+# scheduler (TUNING-FINDINGS section 22).
 install -Dm755 /dev/stdin /usr/local/sbin/scx-servermax-start.sh <<'SCX_WRAPPER'
 #!/bin/sh
 set -u
@@ -514,7 +515,7 @@ OPS=/sys/kernel/sched_ext/root/ops
 # while one is attached (the whole root/ dir is absent when none is - verified on
 # this kernel). We launch exactly one scheduler, so a non-empty root/ops means it
 # attached. Deliberately NOT matching the reported name: schedulers name themselves
-# differently (bpfland_1.1.1_..., flash_..., etc.) and a wrong needle would kill a
+# differently (bpfland_1.1.1_..., cosmos_..., etc.) and a wrong needle would kill a
 # working scheduler every boot and silently fall back - the exact failure this guard
 # exists to prevent.
 attached() { [ -n "$(cat "$OPS" 2>/dev/null)" ]; }
@@ -544,39 +545,37 @@ try() {
   return 1
 }
 
-# The primary (scx_flash) can transiently fail ops.cgroup_init() with -ENOMEM during
+# The primary (scx_cosmos) can transiently fail ops.cgroup_init() with -ENOMEM during
 # the boot container storm: ~20 docker-compose services mass-launch and extract images
 # in parallel and the kernel briefly cannot satisfy the scheduler's cgroup BPF
 # allocation (measured on this box: the scheduler unit starts ~68s into boot while
-# image work runs past ~2.5min). flash attaches cleanly once the storm eases, so retry
+# image work runs past ~2.5min). It attaches cleanly once the storm eases, so retry
 # the primary on a backed-off window before demoting to the proven fallback. try()
 # exits the script on attach, so this loop only returns on failure; while it retries
 # the kernel's own EEVDF scheduler runs (the box stays scheduled, just not yet on the
-# custom scheduler). Tradeoff: if flash never attaches, the bpfland floor lands one
-# full retry window later (~135s) than the old single-attempt chain, so a boot where
-# every retry fails is mildly worse than before (longer EEVDF), not neutral; a boot
-# where a retry catches runs flash for the whole session.
+# custom scheduler). Tradeoff: if the primary never attaches, the fallback lands one
+# full retry window later (~135s) than a single-attempt chain, so a boot where every
+# retry fails is mildly worse (longer EEVDF), not neutral; a boot where a retry catches
+# runs the primary for the whole session.
 try_primary() {
-  command -v scx_flash >/dev/null 2>&1 || return 1
+  command -v scx_cosmos >/dev/null 2>&1 || return 1
   i=1
   while [ "$i" -le 8 ]; do
-    try scx_flash ""
+    try scx_cosmos ""
     [ "$i" -eq 8 ] && break
     d=$((i * 5)); [ "$d" -gt 30 ] && d=30
-    echo "scx_flash attempt $i did not attach; retrying in ${d}s (boot memory pressure?)"
+    echo "scx_cosmos attempt $i did not attach; retrying in ${d}s (boot memory pressure?)"
     sleep "$d"
     i=$((i + 1))
   done
-  echo "scx_flash did not attach after 8 attempts, falling back to proven chain"
+  echo "scx_cosmos did not attach after 8 attempts, falling back"
   return 1
 }
 
 try_primary                       || \
 try scx_bpfland  "-s 20000 -S"    || \
-try scx_p2dq     "--keep-running" || \
+try scx_flash    ""               || \
 try scx_bpfland  ""               || \
-try scx_rusty    ""               || \
-try scx_beerland ""               || \
 try scx_lavd     ""               || \
 { echo "no scx scheduler attached, kernel EEVDF remains active"; exit 0; }
 SCX_WRAPPER
@@ -594,8 +593,8 @@ Documentation=https://github.com/sched-ext/scx
 # incrementally as it starts. After=basic.target keeps /usr/local/bin and the cgroup
 # hierarchy ready; Before=docker.service makes scx's ExecStart fire before dockerd's. This is
 # a SOFT order, not a hard gate: Type=simple marks the unit started at fork, so docker is not
-# held until flash has attached - in practice flash wins because docker also waits on
-# network-online.target (~13-14s in) while flash attaches in ~1s (a few s more if attempt 1
+# held until the scheduler has attached - in practice it wins because docker also waits on
+# network-online.target (~13-14s in) while it attaches in ~1s (a few s more if attempt 1
 # hits the early-boot ENOMEM and retries), and the try_primary retry below covers any miss.
 # (Was After=multi-user.target, which fired the unit ~68s in, mid-storm, behind a
 # plymouth-gated target, and left a queued-but-unrun start job.)
@@ -613,6 +612,18 @@ ExecStart=/usr/local/sbin/scx-servermax-start.sh
 WantedBy=multi-user.target
 SCX_SVC
 
+# scx_loader stays active when its scheduler fails to load, so check sched_ext itself and
+# hand over to the direct unit when nothing attached.
+scx_attached_within() {  # scx_attached_within <seconds>
+  n=0
+  while [ "$n" -lt "$1" ]; do
+    [ "$(cat /sys/kernel/sched_ext/state 2>/dev/null)" = enabled ] && return 0
+    sleep 1
+    n=$((n + 1))
+  done
+  return 1
+}
+
 systemctl daemon-reload
 if systemctl cat scx_loader.service >/dev/null 2>&1; then
   install -Dm644 /dev/stdin /etc/systemd/system/scx_loader.service.d/10-nuc16pro-boot-order.conf <<'SCX_ORDER'
@@ -626,12 +637,12 @@ if systemctl cat scx_loader.service >/dev/null 2>&1; then
 # Attach the sched_ext scheduler before dockerd launches the container fleet, the
 # same guarantee the direct nuc16pro-scx-server.service carried before scx_loader
 # took over. scx_loader is gated only on dbus.socket + basic.target, so it comes up
-# ~6-7s into boot and attaches scx_flash ahead of docker.service, which waits on
+# ~6-7s into boot and attaches the scheduler ahead of docker.service, which waits on
 # network-online.target (~13-14s in) before starting ~47 containers. Attaching
 # pre-storm avoids the boot-time ops.cgroup_init() -ENOMEM that hit the old late
 # (~68s, mid-storm) attach. SOFT order (scx_loader is Type=dbus, marked started at
-# bus-name acquisition, not at scheduler-attach), but flash wins by margin in
-# practice: measured flash 7.1s vs docker 13.7s on this box.
+# bus-name acquisition, not at scheduler-attach), but the scheduler wins by margin in
+# practice: measured scx_flash attach 7.1s vs docker 13.7s on this box (2026-11).
 After=basic.target
 Before=docker.service
 
@@ -641,15 +652,27 @@ Before=docker.service
 Restart=on-failure
 RestartSec=10
 SCX_ORDER
-  install -Dm644 /dev/stdin /etc/scx_loader/config.toml <<'SCX_CFG'
-default_sched = "scx_flash"
-default_mode  = "Server"
-SCX_CFG
+  mkdir -p /etc/scx_loader
+  SCX_CFG='default_sched = "scx_cosmos"
+default_mode  = "Server"'
+  SCX_CFG_CHANGED=0
+  if [ "$(cat /etc/scx_loader/config.toml 2>/dev/null)" != "$SCX_CFG" ]; then
+    printf '%s\n' "$SCX_CFG" > /etc/scx_loader/config.toml
+    SCX_CFG_CHANGED=1
+  fi
   systemctl daemon-reload
   systemctl stop nuc16pro-scx-server.service 2>/dev/null || true
   if systemctl enable --now scx_loader.service && systemctl is-active --quiet scx_loader.service; then
     systemctl disable nuc16pro-scx-server.service 2>/dev/null || true
-    echo "scx_loader active"
+    # enable --now leaves a running loader on its old scheduler; a changed default needs a restart.
+    [ "$SCX_CFG_CHANGED" -eq 1 ] && { systemctl restart scx_loader.service || true; }
+    if scx_attached_within 20; then
+      echo "scx_loader active, sched_ext: $(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
+    else
+      echo "warn: scx_loader is up but no scheduler attached within 20s; using the direct scx service"
+      systemctl disable --now scx_loader.service 2>/dev/null || true
+      systemctl enable --now nuc16pro-scx-server.service || true
+    fi
   else
     echo "warn: scx_loader.service failed to start; using the direct scx service"
     systemctl enable --now nuc16pro-scx-server.service || true
