@@ -1091,7 +1091,7 @@ change (2026-12-02 04:27: TCP retransmits 0.65% of segments, 0 OOM kills, THP fa
 
 | Source | Taken | Not taken, and why |
 |---|---|---|
-| CachyOS (linux tree, kernel-patches) | BORE as the fair-class fallback | Base tree already; BBRv3 and ADIOS were already in it |
+| CachyOS (linux tree, kernel-patches) | Nothing extra: base tree already; BBRv3 and ADIOS were already in it | BORE: carried until 2026-12-04, but compiled out the whole time and then dropped (section 22) |
 | XanMod | le9uo (rebased for 7.3.7), Polly flags, RCU expedited kthread | SMS pipeliner (no MachinePipeliner on x86); TCP collapse patch (7.3.7 has mainline rate limiting); HZ 250, ftrace off, kernel diet, PSI off, MEMCG v1 |
 | zen / Liquorix | mm and swap fixes, zswap contention series, dm-crypt default, MGLRU-FG v4, NVMe built in | Project C (replaces the scheduler and breaks sched_ext), desktop zen-sauce, HZ 1000, full preempt, kyber |
 | linux-tkg | Clear Linux PME, TCP wshare and ATA-order picks, THP defrag, ASLR bits, NUMA off | PDS/BMQ, desktop defaults |
@@ -1111,7 +1111,7 @@ change (2026-12-02 04:27: TCP retransmits 0.65% of segments, 0 OOM kills, THP fa
 - `mitigations=off`: the box is internet-facing.
 - AppArmor stays out of the LSM list: it was never on, and the owner chose to leave it.
 - Project C and other scheduler replacements: a sched_ext scheduler runs the box
-  (`scx_cosmos` since section 22), and the fair class (EEVDF plus BORE) is only the fallback.
+  (`scx_cosmos` since section 22), and the fair class (EEVDF) is only the fallback.
 
 ### Re-checking
 
@@ -1152,9 +1152,9 @@ not load on this kernel:
 journal shows it: 475 starts of p2dq and 300 of rusty, every one failed, against exactly 25
 starts (one per arm) for cosmos, lavd, bpfland, cake and pandemonium. The harness checked the
 attach, but `run_bench` sent profile output to `/dev/null`, so the warning was discarded.
-Every arm labelled p2dq or rusty therefore measured the kernel's fair class (EEVDF plus
-BORE). This was found only when switching the box to p2dq left it on EEVDF; flash was put
-back within about two minutes.
+Every arm labelled p2dq or rusty therefore measured the kernel's fair class (EEVDF; BORE
+was compiled out, see the end of this section). This was found only when switching the box
+to p2dq left it on EEVDF; flash was put back within about two minutes.
 
 Causes, checked the same day:
 
@@ -1228,7 +1228,7 @@ The first runs' mislabelled arms said the same, so the fair-class result is repr
 box it measured the same as the flash it replaces. That follows the rule set for this choice:
 when nothing beats the noise floor, pick cosmos. Dropping sched_ext for the fair class would
 gain more on this bench, at a 20% fork cost and against the boot-ordering and ENOMEM work
-built around a sched_ext scheduler; that is the owner's call and is left open.
+built around a sched_ext scheduler. The request-latency run below settles it for cosmos.
 
 ### What changed
 
@@ -1247,3 +1247,64 @@ built around a sched_ext scheduler; that is the owner's call and is left open.
 The section 16 "ultimate" profile wrote `[scheds.flash]`. scx_loader keys that table by the
 full binary name (`get_scx_flags_for_mode` in scx-loader `crates/scx_loader/src/config.rs`),
 so the override never applied; see the correction in section 16.
+
+### Request latency: cosmos against the fair class (2026-12-04)
+
+The fair-class wins above are throughput microbenchmarks. The box's job is serving its
+containers, so the question was whether they show up as lower request latency. Production
+load at the time was 78,000 context switches/s and 163 forks/s, so the fair class's 20% fork
+cost touches about 0.1% of fork capacity and does not matter here.
+
+Six rounds, the arm order alternating each round, the containers running throughout. Each arm:
+15 s of stress-ng `cyclic` (SCHED_OTHER wakeup latency), 400 loopback HTTP requests to the
+reverse proxy on port 80 (it answers 403, so this measures the network stack and the proxy,
+not an application), and 400 `dig` runs against the local resolver. Medians of the six rounds,
+with the range across rounds:
+
+| Metric | cosmos | fair class |
+|---|---|---|
+| HTTP p50 | 847 us (828-887) | 919 us (912-1059) |
+| HTTP p99 | 1367 us (1302-1509) | 1478 us (1391-1835) |
+| wakeup p99 | 76 us (75-118) | 82 us (79-88) |
+| wakeup p99.9 | 141 us (120-330) | 160 us (136-289) |
+| `dig` run p50 | 9.3 ms (9.2-10.0) | 10.8 ms (10.6-11.1) |
+
+HTTP p50 is the clean result: the ranges do not overlap, and cosmos is 8% faster. The tails
+lean the same way but overlap. The `dig` row is not resolver latency (`dig` reports a 0 ms
+query time); it is dominated by starting the `dig` process, so it is a second fork and exec
+measurement, again in cosmos's favour.
+
+The fair class does not win on the work this box does, so sched_ext stays and cosmos stays the
+default. The loopback throughput gain is real but this box is not limited by it.
+
+### BORE was never on, and is dropped (2026-12-04)
+
+`patches/1100-cachyos-sched-bore.patch` was added on 2026-12-02 as the fair-class fallback.
+It never ran: the CachyOS `linux-cachyos-server` base config carries
+`# CONFIG_SCHED_BORE is not set`, because that variant builds with `_cpusched=eevdf`, and
+`olddefconfig` keeps an explicit "is not set" over the option's `default y`. Every code hunk of
+the patch is under `#ifdef CONFIG_SCHED_BORE`, so it compiled to nothing.
+
+Turning it on was considered and rejected:
+
+- BORE gives more time slice and preemption to tasks that run in short bursts. Its README and
+  Kconfig help describe a desktop goal (responsiveness under background load); CachyOS does not
+  use it in its own server kernel.
+- With BORE built in, the fair class's base slice becomes a whole number of ticks
+  (`nsecs_per_tick * max(1, ceil(min_base_slice / tick))`), even with the `kernel.sched_bore`
+  sysctl at 0. At `HZ=100` that is 10 ms, against the 2.8 ms this kernel uses now
+  (`/sys/kernel/debug/sched/base_slice_ns` = 2800000).
+- The fair class only runs while no sched_ext scheduler is attached, so BORE would act for a
+  few seconds per boot.
+
+A BORE kernel was not benchmarked: that needs a kernel swap and reboots of the live box to
+test a path that runs only at boot. That BORE would hurt latency here is an inference from the
+10 ms slice, not a measurement.
+
+The patch was the largest `kernel/sched/fair.c` change in the series and a rebase risk on every
+kernel bump, so it is removed. The rest of the series still applies at fuzz 0 without it
+(tested against cachyos-7.3.7-2: no patch skipped, including 1303 and 1304, which touch the
+same files). With it gone, CachyOS's own `CONFIG_CACHY` slice and migration-cost values return
+to `fair.c`; `CONFIG_CACHY` is off in this config, so nothing changes at run time.
+`CONFIG_CACHY` is CachyOS's desktop tuning switch: its desktop `linux-cachyos` PKGBUILD sets
+`_cachy_config=yes` and `linux-cachyos-server` sets `no`, so it stays off here.

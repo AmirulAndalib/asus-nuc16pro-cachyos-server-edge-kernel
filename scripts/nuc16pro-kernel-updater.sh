@@ -245,7 +245,7 @@ fi
 # The state file can lie if the package was never installed or was purged.
 if [ "$NEED_REBOOT_ONLY" -ne 0 ]; then
   if ! dpkg -l 2>/dev/null | grep -qE "^ii[[:space:]]+linux-image-${TAG_KVER}" && \
-     ! ls /boot/vmlinuz-"${TAG_KVER}"* 2>/dev/null | grep -q .; then
+     ! compgen -G "/boot/vmlinuz-${TAG_KVER}*" >/dev/null; then
     echo "warn: state file says $TAG installed but kernel ${TAG_KVER} not found in dpkg/boot, reinstalling"
     NEED_REBOOT_ONLY=0
   fi
@@ -637,7 +637,9 @@ systemctl restart nuc16pro-servermax-mm.service || true
 if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
   CRYPTTAB_CHANGED=0
   cp -n /etc/crypttab /etc/crypttab.nuc16pro-servermax.bak 2>/dev/null || true
-  while read -r CT_NAME CT_DEV CT_KEY CT_OPTS; do
+  # Loop over a snapshot: the sed below rewrites the file the loop would otherwise be reading.
+  CRYPTTAB_SNAPSHOT="$(cat /etc/crypttab)"
+  while read -r CT_NAME _ CT_KEY CT_OPTS; do
     case "$CT_NAME" in ''|\#*) continue ;; esac
     [ -n "$CT_OPTS" ] || continue
     case "$CT_OPTS" in *no-read-workqueue*) continue ;; esac
@@ -652,7 +654,7 @@ if [ -f /etc/crypttab ] && command -v cryptsetup >/dev/null 2>&1; then
     else
       echo "dm-crypt: $CT_NAME unlocks without a keyfile, flags apply on next boot"
     fi
-  done < /etc/crypttab
+  done <<< "$CRYPTTAB_SNAPSHOT"
   if [ "$CRYPTTAB_CHANGED" = 1 ]; then
     # Root's crypttab entry is consumed from the initramfs, so it has to be rebuilt.
     command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u >/dev/null 2>&1 || true
@@ -1211,8 +1213,8 @@ cg=$(journalctl -b -k 2>/dev/null | grep -ciE 'cgroup_init\(\) failed')
 note "cgroup_init ENOMEM events this boot: $cg (early-boot transient; the scheduler is relaunched until it attaches)"
 
 sec gpu-xe
-[ -d /sys/bus/pci/drivers/xe ] && note "xe driver bound: yes" || flag "xe driver not bound"
-[ -e /dev/dri/renderD128 ] && note "render node: present" || flag "render node /dev/dri/renderD128 missing"
+if [ -d /sys/bus/pci/drivers/xe ]; then note "xe driver bound: yes"; else flag "xe driver not bound"; fi
+if [ -e /dev/dri/renderD128 ]; then note "render node: present"; else flag "render node /dev/dri/renderD128 missing"; fi
 fw=$(journalctl -b -k 2>/dev/null | grep -oE 'GSC firmware from [^ ]+ version [0-9.]+' | tail -1)
 [ -n "$fw" ] && note "$fw"
 if journalctl -b -k 2>/dev/null | grep -q 'PXP requires PTL GSC build'; then
@@ -1282,7 +1284,7 @@ if systemctl cat gnome-remote-desktop.service >/dev/null 2>&1; then
     [ -e "$f" ] || continue
     [ "$(stat -c %Y "$f" 2>/dev/null || echo 0)" -gt "$bt" ] && nc=$((nc + 1))
   done
-  [ "$nc" -eq 0 ] && note "no RDP daemon crashes since boot" || flag "gnome-remote-desktop crashed $nc time(s) since boot"
+  if [ "$nc" -eq 0 ]; then note "no RDP daemon crashes since boot"; else flag "gnome-remote-desktop crashed $nc time(s) since boot"; fi
 else
   note "gnome-remote-desktop: not installed"
 fi
@@ -1564,8 +1566,10 @@ sec net-steering
 # way: spreading softirq work across the P/E/LP-E cores is a plausible win but was never
 # measured on this box, and section 12 forbids shipping a tuning change on mechanism alone.
 # This section exists so the state is visible the next time someone proposes it.
-for i in $(ls /sys/class/net 2>/dev/null | grep -E '^en'); do
-  rq=$(ls -d /sys/class/net/"$i"/queues/rx-* 2>/dev/null | wc -l)
+for nic in /sys/class/net/en*; do
+  [ -e "$nic" ] || continue
+  i="${nic##*/}"
+  rq=$(find "$nic/queues" -maxdepth 1 -name 'rx-*' 2>/dev/null | wc -l)
   rps=$(cat /sys/class/net/"$i"/queues/rx-0/rps_cpus 2>/dev/null | tr -d ',0')
   if [ -z "$rps" ]; then rps_state="off"; else rps_state="on"; fi
   note "$i: rx queues=${rq} rps=${rps_state}"
@@ -1851,9 +1855,9 @@ fi
 msg "setting grub default"
 
 ALL_TARGET_KERNELS="$(
-  ls /boot/vmlinuz-*cachyos*nuc16pro*servermax* 2>/dev/null |
-    sed 's|/boot/vmlinuz-||' |
-    sort -V
+  for k in /boot/vmlinuz-*cachyos*nuc16pro*servermax*; do
+    if [ -e "$k" ]; then printf '%s\n' "${k#/boot/vmlinuz-}"; fi
+  done | sort -V
 )"
 
 # Pick the kernel matching this release's version (TAG_KVER), not the highest
@@ -1898,7 +1902,7 @@ echo "$TAG" > "$LAST_TAG_FILE"
 
 msg "status"
 dpkg -l | grep -iE 'cachyos|linux-image|linux-headers' || true
-ls -lh /boot | grep -E 'cachyos|vmlinuz|initrd' || true
+find /boot -maxdepth 1 \( -name '*cachyos*' -o -name 'vmlinuz*' -o -name 'initrd*' \) -exec ls -lh {} + 2>/dev/null || true
 
 systemctl status nuc16pro-scx-server.service --no-pager -l | head -60 || true
 systemctl status scx_loader.service --no-pager -l | head -30 2>/dev/null || true

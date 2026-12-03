@@ -33,7 +33,6 @@ CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
 | 07xx | zen MGLRU-FG |
 | 08xx | sirlucjan kernel-patches |
 | 1002 | mauri870 |
-| 11xx | CachyOS kernel-patches (BORE) |
 | 12xx | pf-kernel |
 | 13xx | Linux-Tachyon (the maintained Clear Linux fork) and its kerneltoast picks |
 
@@ -64,7 +63,6 @@ CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
 | 1000 | cheaper newidle balance cutoff | Less idle-balance overhead |
 | 1001 | sched_yield rate limit | Stops yield-spinning tasks hammering the runqueue |
 | 1002 | lazy per-CPU RSS counters | Removes a shared cache line from every page fault |
-| 1100 | BORE | Fair-class fallback when no sched_ext scheduler is attached |
 | 1200 | quiet the TDX "not supported" error | Panther Lake client has no TDX host; removes a boot error line |
 | 1300-1302 | kernfs, prctl and mbcache allocation cuts | Fewer allocations on cgroup/sysfs writes and ext4 xattrs (Docker) |
 | 1303 | compile out fair-class NUMA code | The box is built without NUMA |

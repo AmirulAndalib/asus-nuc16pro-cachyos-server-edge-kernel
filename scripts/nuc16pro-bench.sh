@@ -47,6 +47,7 @@
 #   ./nuc16pro-bench.sh selftest     # proves the harness calls A-vs-A NOISE
 #   DRY=1 ./nuc16pro-bench.sh all    # print plan, change nothing
 
+# shellcheck disable=SC2016  # apply_root takes code in single quotes; root's shell expands it
 set -uo pipefail
 
 ROUNDS="${ROUNDS:-${PAIRS:-5}}"
@@ -149,7 +150,7 @@ profile_scx() {  # profile_scx <scheduler binary>
   case "$ops" in "${1#scx_}"*) ;; *) echo "   $1 did not attach (ops='$ops')" >&2 ;; esac
 }
 profile_flash()    { profile_scx scx_flash; }   # shipped until 2026-12-04, removed upstream
-# The kernel's own fair class (EEVDF plus the BORE patch) with the servermax tuning: no
+# The kernel's own fair class (EEVDF) with the servermax tuning: no
 # sched_ext scheduler at all.
 profile_fair() {
   profile_servermax
@@ -308,6 +309,7 @@ run_bench() { # run_bench <name> <fn> <higher_better>
   # 36139 -> 38747 across rounds. Rotation cancels position bias instead of hiding it.
   for r in $(seq 1 "$ROUNDS"); do
     printf '  round %d/%d: ' "$r" "$ROUNDS"
+    # shellcheck disable=SC2086  # PROFILES is a space-separated list, split on purpose
     for p in $(rotate_profiles "$((r - 1))" $PROFILES); do
       "profile_$p" >/dev/null 2>&1
       assert_arm "$p"

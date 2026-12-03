@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # _pkgbuild_subshell takes code in single quotes; the PKGBUILD shell expands it
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 export TZ=Pacific/Auckland
 
 WORK="/work"
-BUILD="/work/build"
-DIST="/work/dist"
+BUILD="$WORK/build"
+DIST="$WORK/dist"
 CACHY_PKG="$BUILD/cachy-pkg"
 
 # linux-cachyos-server = stable server variant with server-optimized base config (default)
@@ -498,7 +499,7 @@ find "$BUILD" -maxdepth 3 -type f -name "*.deb" ! -name "*-dbg_*" -exec cp -v {}
 cd "$DIST"
 ls linux-image-*.deb   >/dev/null 2>&1 || { echo "error: no linux-image deb"; exit 1; }
 ls linux-headers-*.deb >/dev/null 2>&1 || { echo "error: no linux-headers deb"; exit 1; }
-sha256sum *.deb > SHA256SUMS
+sha256sum -- *.deb > SHA256SUMS
 
 msg "build manifest"
 CLANG_VER="$(clang   --version 2>/dev/null | head -1 | grep -oP '\d+\.\d+\.\d+' | head -1 || echo "unknown")"

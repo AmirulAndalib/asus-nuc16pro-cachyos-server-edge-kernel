@@ -50,8 +50,8 @@ Rows with a link are backed by a measurement in the findings.
 
 | Setting | Value |
 | ------- | ----- |
-| Base | CachyOS `linux-cachyos-server`, EEVDF scheduler (BORE patched in as the fallback when sched_ext is detached) |
-| Extra patches | 38 from zen, XanMod, Clear Linux/Tachyon, sirlucjan, mauri870, pf-kernel and CachyOS, listed in [patches/README.md](patches/README.md). Each one applies at fuzz 0 or is skipped and reported; a patched build that fails to compile falls back to CachyOS's own tree ([finding 21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02)) |
+| Base | CachyOS `linux-cachyos-server`, EEVDF as the fair class, the fallback when no sched_ext scheduler is attached |
+| Extra patches | 37 from zen, XanMod, Clear Linux/Tachyon, sirlucjan, mauri870 and pf-kernel, listed in [patches/README.md](patches/README.md). Each one applies at fuzz 0 or is skipped and reported; a patched build that fails to compile falls back to CachyOS's own tree ([finding 21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02)) |
 | Compiler | Clang + LLD, `-O3`, ThinLTO, LLVM Polly when the CI clang has it ([finding 18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
 | CPU target | `-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd`, the same feature set as `-march=native` on this CPU; Kconfig floor x86-64-v3 ([finding 19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30)) |
 | Timer | 100 Hz |
