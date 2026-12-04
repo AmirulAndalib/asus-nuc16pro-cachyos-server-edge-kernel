@@ -254,9 +254,11 @@ sudo scx_lavd                                        # topology-aware, last reso
 
 ### Network bond
 
-`netplan/99-nuc16pro-bond.yaml` defines the bond (`balance-xor`, `layer3+4`, MAC cloned from
-the first port so the address and port forwards stay). It needs a static LAG on the two switch
-ports, and is applied once, by hand, from the console, because the cutover drops SSH:
+The bond is `balance-xor` with the `layer3+4` hash. `scripts/nuc16pro-bond-apply.sh` writes it to
+`/etc/netplan/99-nuc16pro-bond.yaml` from what it detects, cloning the MAC of the port that holds
+the default route so the address and port forwards stay; `netplan/99-nuc16pro-bond.yaml` is a
+generic reference copy. It needs a static LAG on the two switch ports, and is applied once, by
+hand, from the console, because the cutover drops SSH:
 
 ```bash
 sudo bash scripts/nuc16pro-bond-apply.sh   # reverts by itself if the gateway is unreachable afterwards
