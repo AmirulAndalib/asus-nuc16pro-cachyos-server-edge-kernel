@@ -132,12 +132,21 @@ if [ "$TAG" != "$LAST_TAG" ] || [ -z "$INSTALLED_VER" ]; then
   [ "${#PKGS[@]}" -gt 0 ] || { echo "release $TAG has no ${PKGBASE} packages"; exit 1; }
   # -U on a package with the same name replaces the previous build; the repository's own
   # linux-cachyos stays installed beside it as the fallback boot entry.
-  pacman -U --noconfirm --needed "${PKGS[@]}"
+  # The package version is CachyOS's pkgver-pkgrel, which a rebuild of the same CachyOS version
+  # (new extra patches, a config fix) keeps, so neither --needed nor a version compare can tell
+  # two builds apart. The kernel package's build date can: install, without --needed, unless
+  # the release's package is the very build already installed (a rerun from the same directory).
+  KPKG="$(printf '%s\n' "${PKGS[@]}" | grep -v -- "/${PKGBASE}-headers-" | head -1)"
+  WANT_BUILD="$(LC_ALL=C pacman -Qip "$KPKG" | sed -n 's/^Build Date *: //p')"
+  HAVE_BUILD="$(LC_ALL=C pacman -Qi "$PKGBASE" 2>/dev/null | sed -n 's/^Build Date *: //p' || true)"
+  if [ -n "$WANT_BUILD" ] && [ "$WANT_BUILD" = "$HAVE_BUILD" ]; then
+    echo "the kernel from $TAG is already installed (built $HAVE_BUILD)"
+    NEED_REBOOT=0
+  else
+    pacman -U --noconfirm "${PKGS[@]}"
+    NEED_REBOOT=1
+  fi
   echo "$TAG" > "$LAST_TAG_FILE"
-  # --needed skips a package that is already at this version (a rerun from the same local
-  # directory), so only a changed version needs the reboot.
-  NEW_VER="$(pacman -Q "$PKGBASE" 2>/dev/null | awk '{print $2}' || true)"
-  if [ "$NEW_VER" != "$INSTALLED_VER" ]; then NEED_REBOOT=1; else NEED_REBOOT=0; fi
 else
   echo "kernel already at $TAG ($INSTALLED_VER)"
   NEED_REBOOT=0
