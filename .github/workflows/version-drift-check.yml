@@ -185,6 +185,10 @@ jobs:
           # linux-cachyos-rc carries _minor=0 for an x.y.0 line; treat a missing _minor as 0
           # rather than failing, but a missing _major is a real parse break.
           UPSTREAM_KERNEL="${CACHY_MAJOR}.${CACHY_MINOR:-0}"
+          # pkgrel tells CachyOS re-cuts of one version apart (7.3.7-1 -> 7.3.7-2 is a new
+          # source tarball). Same parse as the kernel build's pre-flight; a value that is not a
+          # literal number stays empty and the comparison falls back to the version alone.
+          UPSTREAM_PKGREL="$(printf '%s\n' "$PKGBUILD" | sed -n 's/^pkgrel=[\"'\'']*\([0-9][0-9.]*\)[\"'\'']*[[:space:]]*$/\1/p' | head -1)"
 
           # --- upstream reported for CONTEXT: kernel.org latest stable --------------------
           # finger_banner is the canonical plain-text source and has no rate limit or auth.
@@ -223,6 +227,12 @@ jobs:
 
           OURS_KERNEL_TAG="$(printf '%s\n' "$RELEASES" | grep -F "v${OURS_KERNEL:-__none__}-cachyos" | head -1 || true)"
           OURS_SCX_TAG="$(printf '%s\n' "$RELEASES" | grep -F "scx-${OURS_SCX:-__none__}" | head -1 || true)"
+          # The tag carries no pkgrel; the release's BUILD_MANIFEST does.
+          OURS_PKGREL=""
+          if [ -n "$OURS_KERNEL_TAG" ]; then
+            OURS_PKGREL="$(gh release download "$OURS_KERNEL_TAG" --repo "$GITHUB_REPOSITORY" -p BUILD_MANIFEST -O - 2>/dev/null \
+              | sed -n 's/^PKGREL=\([0-9][0-9.]*\)$/\1/p' | head -1 || true)"
+          fi
 
           # CachyOS writes a .0 release as _minor=0 giving "7.3.0" while a tag may carry
           # "7.3". Normalise both to three components before comparing so that is not
@@ -236,9 +246,16 @@ jobs:
           scx_state='current'
           [ "$UKN" = "$OKN" ]                       || kernel_state='DRIFT'
           [ "$UPSTREAM_SCX" = "${OURS_SCX:-none}" ] || scx_state='DRIFT'
+          # Same version, newer CachyOS cut: also drift, but only when both sides are known.
+          if [ "$kernel_state" = current ] && [ -n "$UPSTREAM_PKGREL" ] && [ -n "$OURS_PKGREL" ] \
+             && [ "$UPSTREAM_PKGREL" != "$OURS_PKGREL" ]; then
+            kernel_state='DRIFT'
+          fi
 
           {
             echo "upstream_kernel=$UPSTREAM_KERNEL"
+            echo "upstream_pkgrel=${UPSTREAM_PKGREL:-unknown}"
+            echo "ours_pkgrel=${OURS_PKGREL:-unknown}"
             echo "upstream_kernel_n=$UKN"
             echo "mainline_kernel=$MAINLINE_KERNEL"
             echo "ours_kernel=${OURS_KERNEL:-none}"
@@ -344,6 +361,8 @@ jobs:
           UK: ${{ steps.resolve.outputs.upstream_kernel }}
           MK: ${{ steps.resolve.outputs.mainline_kernel }}
           OURS_K: ${{ steps.resolve.outputs.ours_kernel }}
+          UPR: ${{ steps.resolve.outputs.upstream_pkgrel }}
+          OPR: ${{ steps.resolve.outputs.ours_pkgrel }}
           OKT: ${{ steps.resolve.outputs.ours_kernel_tag }}
           US: ${{ steps.resolve.outputs.upstream_scx }}
           USD: ${{ steps.resolve.outputs.upstream_scx_date }}
@@ -396,7 +415,7 @@ jobs:
             echo
             echo "| component | upstream latest | this repo released | state |"
             echo "| --- | --- | --- | --- |"
-            echo "| Linux kernel (CachyOS \`$CV\` PKGBUILD) | \`$UK\` | \`$OURS_K\` | $KERNEL_LINE |"
+            echo "| Linux kernel (CachyOS \`$CV\` PKGBUILD) | \`$UK-$UPR\` | \`$OURS_K-$OPR\` | $KERNEL_LINE |"
             echo "| sched-ext/scx | \`$US\` | \`$OURS_S\` | $SCX_LINE |"
             echo
             echo "Newest kernel release tag: \`$OKT\`"

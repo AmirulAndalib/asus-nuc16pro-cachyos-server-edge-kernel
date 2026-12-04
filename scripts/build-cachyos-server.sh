@@ -300,7 +300,9 @@ done
 grep -E '^CONFIG_DEFAULT_(TCP_CONG|NET_SCH)=' .config
 grep -qE '^CONFIG_NUMA=y' .config && echo "warn: CONFIG_NUMA still enabled (a dependency selects it)"
 _check_ym  CONFIG_IWLWIFI
-_check_ym  CONFIG_IWLMVM
+# The box's BE211 binds the iwlmld op mode; iwlmvm is only for older Wi-Fi 6/6E parts.
+_check_ym  CONFIG_IWLMLD
+_warn_ym   CONFIG_IWLMVM
 _check_ym  CONFIG_OVERLAY_FS
 _check_ym  CONFIG_VETH
 _check_ym  CONFIG_BRIDGE
@@ -379,7 +381,7 @@ if [ -n "${KBUILD_DISTCC_HOST:-}" ]; then
   local_cc="$(clang --version | head -1)"
   if [ "${KBUILD_REMOTE_CC:-}" = "$local_cc" ]; then
     DISTCC=on
-    # The runner preprocesses every file before it travels, and on a 2-core runner that work
+    # The runner preprocesses every file before it travels, and on the 4-vCPU runner that work
     # alone kept Oracle half idle (load ~2 of 4, 2026-12-03) while 4 local compiles competed for
     # the same CPU. So Oracle gets 8 slots (it is otherwise idle; queued work hides the network)
     # and the runner keeps 2. No lzo: the link is 4 Gbps and compressing costs the runner CPU.
@@ -519,6 +521,7 @@ SCHED_EXT=compiled-in-schedulers-loaded-from-userspace
 CPU_TARGET=${CPU_TARGET:-unknown}
 CPU_CFLAGS="${CPU_CFLAGS}"
 POLLY=${POLLY}
+DISTCC=${DISTCC}
 KCONFIG_CPU_FLOOR=x86-64-v${X86_LEVEL:-unset}
 OPT_LEVEL=${OPT_LEVEL}
 TIMER_HZ=100
