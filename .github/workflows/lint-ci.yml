@@ -46,7 +46,7 @@ env:
   # checksums file. Bump both together or the verification step fails loudly, which is the
   # intent: a version bump should be a deliberate, verified change.
   ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
-  ZIZMOR_VERSION: '1.32.0'
+  ZIZMOR_VERSION: '1.33.1'
 
 jobs:
   actionlint:
