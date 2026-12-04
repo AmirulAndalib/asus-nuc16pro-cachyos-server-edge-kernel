@@ -54,6 +54,49 @@ boot_inputs_fingerprint() {
   } | sha256sum | cut -d' ' -f1
 }
 
+# Provenance. SHA256SUMS ships in the same release as the files it lists, so it proves a
+# download was not damaged, not who built it: anyone able to replace release assets could
+# replace both. Every kernel package, the updater, the scx binaries and the firmware bundle are
+# also attested by the workflow that built them (actions/attest-build-provenance, Sigstore's
+# public instance because this repository is public). This checks that attestation: the file's
+# digest was signed by the named workflow of this repository, run from master.
+#
+# The bundle comes from the public attestations API (no login; 60 requests an hour per address)
+# and gh checks it against Sigstore's trust root. Anything that fails, including an attestation
+# not published yet, returns non-zero and the caller keeps what is installed; the next run tries
+# again. NUC16PRO_VERIFY_PROVENANCE=0 skips the check for one manual run.
+ATTEST_DIR="$STATE_DIR/attest"
+verify_provenance() {
+  local file="$1" workflow="$2" digest bundle
+  if [ "${NUC16PRO_VERIFY_PROVENANCE:-1}" != 1 ]; then
+    echo "provenance: check skipped for $(basename "$file") (NUC16PRO_VERIFY_PROVENANCE=0)"
+    return 0
+  fi
+  if ! gh attestation verify --help >/dev/null 2>&1; then
+    echo "warn: provenance: gh with 'attestation verify' is not installed"
+    return 1
+  fi
+  install -d -m 0700 "$ATTEST_DIR"
+  digest="$(sha256sum "$file" | cut -d' ' -f1)"
+  bundle="$ATTEST_DIR/sha256-$digest.jsonl"
+  if ! fetch "https://api.github.com/repos/${OWNER_REPO}/attestations/sha256:${digest}" |
+       jq -ce '.attestations[].bundle' > "$bundle" || [ ! -s "$bundle" ]; then
+    echo "warn: provenance: no attestation found for $(basename "$file") (not published yet, or the API is unreachable)"
+    rm -f "$bundle"
+    return 1
+  fi
+  if ! env -u GH_TOKEN -u GITHUB_TOKEN HOME="$ATTEST_DIR" GH_CONFIG_DIR="$ATTEST_DIR/gh" \
+       gh attestation verify "$file" --bundle "$bundle" --repo "$OWNER_REPO" \
+       --signer-workflow "$OWNER_REPO/.github/workflows/$workflow" \
+       --source-ref refs/heads/master >/dev/null; then
+    echo "warn: provenance: $(basename "$file") is not attested by $workflow on master"
+    rm -f "$bundle"
+    return 1
+  fi
+  rm -f "$bundle"
+  echo "provenance: $(basename "$file") built by $workflow on master"
+}
+
 # Keep newest installed cachyos-nuc16pro kernel + currently running kernel.
 # Purge all other cachyos-nuc16pro image and header packages.
 # Must run before update-initramfs to avoid regenerating for kernels about to be removed.
@@ -124,6 +167,22 @@ for _ in $(seq 1 60); do
 done
 apt-get update -qq
 apt-get install -y curl jq ca-certificates ethtool lm-sensors zstd iucode-tool
+
+# gh checks the build attestations (verify_provenance). 'gh attestation' arrived in gh 2.49 and
+# Ubuntu's archive carries an older gh (2.46 on 26.04), so take gh from GitHub's own apt
+# repository, set up the way cli.github.com documents. Without it the provenance check fails and
+# nothing new is installed, so a failure here is loud but not fatal.
+if ! grep -rqs 'cli.github.com/packages' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+  install -d -m 0755 /etc/apt/keyrings
+  if fetch -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+       https://cli.github.com/packages/githubcli-archive-keyring.gpg; then
+    chmod 0644 /etc/apt/keyrings/githubcli-archive-keyring.gpg
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list
+    apt-get update -qq || true
+  fi
+fi
+apt-get install -y gh || echo "warn: gh could not be installed; new releases will not pass the provenance check"
 
 msg "ensuring media (VA-API) + diagnostic userspace"
 # The kernel alone does not provide VA-API: hardware transcode needs the Intel iHD userspace
@@ -209,6 +268,9 @@ self_update() {
     echo "warn: self-update: $name from $TAG does not parse"
     return 1
   fi
+  # This file replaces the script that runs as root every night, so it gets the same provenance
+  # check as the kernel. On failure the tag is not recorded as seen, and the next run retries.
+  verify_provenance "$new" build-cachyos-server.yml || return 1
 
   echo "$TAG" > "$seen"
   if cmp -s "$new" "$self"; then
@@ -251,6 +313,30 @@ if [ "$NEED_REBOOT_ONLY" -ne 0 ]; then
   fi
 fi
 
+# Boot fallback state (see nuc16pro-boot-confirm). boot-pending names a kernel that was booted
+# once and not yet confirmed; failed-tag names a release whose kernel did not come up. The
+# confirm timer normally settles both at boot; this repeats the check in case it did not run.
+BOOT_PENDING_FILE="$STATE_DIR/boot-pending"
+FAILED_TAG_FILE="$STATE_DIR/failed-tag"
+if [ -s "$BOOT_PENDING_FILE" ]; then
+  read -r PENDING_TAG PENDING_KERNEL < "$BOOT_PENDING_FILE" || true
+  if [ -n "${PENDING_KERNEL:-}" ] && [ "$CURRENT_KERNEL" != "$PENDING_KERNEL" ]; then
+    echo "warn: $PENDING_TAG ($PENDING_KERNEL) was booted once and did not come up"
+    echo "$PENDING_TAG" > "$FAILED_TAG_FILE"
+    rm -f "$BOOT_PENDING_FILE"
+  fi
+fi
+# A failed release is not tried again: no download, no GRUB change, no reboot (mode 3). The rest
+# of the run (tuning, schedulers, firmware) goes ahead. A newer release clears this; deleting
+# failed-tag retries the same one.
+if [ -s "$FAILED_TAG_FILE" ] && [ "$(cat "$FAILED_TAG_FILE")" = "$TAG" ]; then
+  echo "warn: $TAG did not boot here before; staying on $CURRENT_KERNEL (rm $FAILED_TAG_FILE to retry it)"
+  NEED_REBOOT_ONLY=3
+elif [ -s "$FAILED_TAG_FILE" ]; then
+  echo "a newer release than $(cat "$FAILED_TAG_FILE") (which failed to boot) is out; trying $TAG"
+  rm -f "$FAILED_TAG_FILE"
+fi
+
 if [ "$NEED_REBOOT_ONLY" -eq 0 ]; then
   msg "downloading release assets"
   rm -rf "$WORK_DIR/assets"
@@ -278,6 +364,17 @@ if [ "$NEED_REBOOT_ONLY" -eq 0 ]; then
 
   msg "verifying checksums"
   sha256sum -c SHA256SUMS
+
+  msg "verifying build provenance"
+  # Fail closed: nothing is installed and the running kernel stays. If the release was built by
+  # build-cachyos-server-oracle.yml (disabled; no runner registered) this check rejects it, and
+  # that workflow has to be named here before it is brought back.
+  for deb in *.deb; do
+    verify_provenance "$deb" build-cachyos-server.yml || {
+      echo "error: $deb from $TAG failed the provenance check; nothing installed, the next run retries"
+      exit 1
+    }
+  done
 
   msg "verifying package architecture"
   for deb in *.deb; do
@@ -530,18 +627,32 @@ install_scx_from_release() {
 
   grep -q 'SHA256SUMS' "$scx_work/urls.txt" || { echo "error: no SHA256SUMS asset in $scx_tag"; return 1; }
 
+  # Every failure in here needs its own "|| exit 1". The subshell sits on the left of
+  # "|| return 1", and bash ignores set -e for everything inside such a command, so before this
+  # was spelled out a failed download or checksum went on to install the binaries anyway.
   (
-    cd "$scx_work"
+    cd "$scx_work" || exit 1
     while IFS= read -r url; do
       [ -z "$url" ] && continue
       echo "  -> $url"
-      fetch -JO "$url"
+      fetch -JO "$url" || exit 1
     done < urls.txt
 
     ls -lh
     cat BUILD_MANIFEST 2>/dev/null || true
 
-    sha256sum -c SHA256SUMS
+    sha256sum -c SHA256SUMS || exit 1
+
+    # Everything installed below runs as root or sets root's policy (the polkit action), so each
+    # file must be attested by the scx workflow on master. Releases before 2026-12-04 did not
+    # attest the DBus and polkit files, so such a tag is refused and the installed schedulers
+    # stay until the next scx build publishes one that passes.
+    for f in scx_cosmos scx_cake scx_pandemonium scx_bpfland scx_p2dq scx_rusty scx_lavd \
+             scx_loader scxctl scx_loader.service org.scx.Loader.service org.scx.Loader.conf \
+             org.scx.Loader.policy; do
+      [ -f "$f" ] || continue
+      verify_provenance "$f" build-scx-schedulers.yml || exit 1
+    done
 
     # Each scheduler is installed if the release carries it; at least one must be there,
     # or the release is broken.
@@ -681,7 +792,8 @@ else
   systemctl enable --now nuc16pro-scx-server.service || true
 fi
 
-if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
+# Modes 2 and 3 do not reboot, so a scheduler update has to be picked up live.
+if [ "$NEED_REBOOT_ONLY" -ge 2 ]; then
   SCX_ACTIVE=0
   systemctl is-active --quiet nuc16pro-scx-server.service 2>/dev/null && SCX_ACTIVE=1 || true
   systemctl is-active --quiet scx_loader.service          2>/dev/null && SCX_ACTIVE=1 || true
@@ -739,6 +851,8 @@ install_firmware_from_release() {
     fetch -o "$dir/$name" "$url" || return 1
   done
   (cd "$dir" && sha256sum --strict -c SHA256SUMS) || { echo "warn: firmware: checksum mismatch in $fw_tag"; return 1; }
+  verify_provenance "$dir/nuc16pro-firmware.tar.zst" build-firmware.yml || return 1
+  verify_provenance "$dir/firmware-files.txt" build-firmware.yml || return 1
 
   # Accept only the two destinations this step owns, and no path that climbs out of them.
   if zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -tf - |
@@ -821,6 +935,25 @@ HC_TIMER
 systemctl daemon-reload
 systemctl enable nuc16pro-healthcheck.timer || true
 systemctl start nuc16pro-healthcheck.timer || true
+
+msg "installing boot confirmation"
+# A new kernel is booted once (grub-reboot, set at the end of this script) and becomes the GRUB
+# default only after this timer, 3 minutes into that boot, sees it running with sshd up. If it
+# never comes up, GRUB boots the old default and the tag lands in failed-tag. See the script.
+install -Dm755 /dev/stdin /usr/local/sbin/nuc16pro-boot-confirm <<'BOOT_CONFIRM'
+@@FILE:scripts/nuc16pro-boot-confirm.sh@@
+BOOT_CONFIRM
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-boot-confirm.service <<'BC_SVC'
+@@FILE:systemd/nuc16pro-boot-confirm.service@@
+BC_SVC
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-boot-confirm.timer <<'BC_TIMER'
+@@FILE:systemd/nuc16pro-boot-confirm.timer@@
+BC_TIMER
+
+systemctl daemon-reload
+systemctl enable nuc16pro-boot-confirm.timer || true
 
 msg "installing RDP software-Vulkan workaround (Panther Lake Xe3)"
 # gnome-remote-desktop's RDP --handover daemon SIGSEGVs inside the Intel Mesa Vulkan
@@ -912,7 +1045,13 @@ done
 # 240s window went from +5257 pages per 120s to exactly 0; zswap still writes back by LRU if
 # the pool ever reaches max_pool_percent. The mm unit asserts the same value at runtime so it
 # applies without waiting for a reboot.
-GRUB_CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0"
+# panic=10 (2026-12-04): reboot 10 s after a panic instead of hanging. kernel.panic was 0, so a
+#   panic early in boot, before kdump-tools loads the crash kernel, stopped the box until someone
+#   power-cycled it; now it reboots, and after a one-shot boot of a new kernel that means GRUB
+#   falls back to the previous default (nuc16pro-boot-confirm). kdump still runs first when it
+#   is loaded. panic_on_oops is already 1, so an oops now reboots too. There is no hardware
+#   watchdog (iTCO_wdt loads but registers no device), so a hang that never panics is not covered.
+GRUB_CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0 panic=10"
 
 if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub; then
   CURRENT="$(grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | \
@@ -923,7 +1062,7 @@ if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub; then
   for param in i915.enable_guc threadirqs usbcore.autosuspend nvme_core.default_ps_max_latency_us \
                zswap.enabled zswap.shrinker_enabled zswap.compressor \
                zswap.max_pool_percent zswap.zpool rcutree.enable_rcu_lazy \
-               mitigations intel_pstate preempt tsc nmi_watchdog splash; do
+               mitigations intel_pstate preempt tsc nmi_watchdog panic splash; do
     CURRENT="$(echo "$CURRENT" | sed -E "s/(^| )${param}=[^ ]+//g; s/(^| )${param}( |$)/ /g")"
   done
 
@@ -957,7 +1096,7 @@ TARGET_INITRD=""
 for f in /boot/initrd.img-*"${TAG_KVER}"*cachyos*nuc16pro*; do
   if [ -s "$f" ]; then TARGET_INITRD="$f"; break; fi
 done
-if [ "$NEED_REBOOT_ONLY" -ne 2 ] || [ "${NUC16PRO_FORCE_REGEN:-0}" = 1 ] \
+if [ "$NEED_REBOOT_ONLY" -lt 2 ] || [ "${NUC16PRO_FORCE_REGEN:-0}" = 1 ] \
    || [ -z "$TARGET_INITRD" ] || [ ! -s /boot/grub/grub.cfg ] \
    || [ "$(cat "$BOOT_INPUTS_FILE" 2>/dev/null || true)" != "$BOOT_INPUTS_NOW" ]; then
   update-initramfs -u -k all
@@ -968,6 +1107,20 @@ else
 fi
 
 msg "setting grub default"
+
+grub_entry_for() {
+  local kernel="$1" submenu entry
+  submenu="$(awk -F"'" '/submenu / {print $2; exit}' /boot/grub/grub.cfg || true)"
+  # index() for fixed-string match - version dots are regex wildcards
+  entry="$(awk -F"'" -v k="$kernel" '/menuentry / && index($0, k) {print $2; exit}' /boot/grub/grub.cfg || true)"
+  [ -n "$entry" ] || return 1
+  if [ -n "$submenu" ]; then printf '%s>%s\n' "$submenu" "$entry"; else printf '%s\n' "$entry"; fi
+}
+
+if [ "$NEED_REBOOT_ONLY" -eq 3 ]; then
+  echo "$TAG failed to boot before; GRUB left as it is"
+  grub-editenv list || true
+else
 
 ALL_TARGET_KERNELS="$(
   for k in /boot/vmlinuz-*cachyos*nuc16pro*servermax*; do
@@ -994,24 +1147,49 @@ fi
 
 echo "target: $TARGET_KERNEL"
 
-SUBMENU="$(awk -F"'" '/submenu / {print $2; exit}' /boot/grub/grub.cfg || true)"
-
-# index() for fixed-string match - version dots are regex wildcards
-ENTRY="$(awk -F"'" -v k="$TARGET_KERNEL" \
-  '/menuentry / && index($0, k) {print $2; exit}' /boot/grub/grub.cfg || true)"
-
-if [ -z "${ENTRY:-}" ]; then
+if ! GRUB_ENTRY="$(grub_entry_for "$TARGET_KERNEL")"; then
   echo "error: GRUB entry not found for $TARGET_KERNEL"
   awk -F"'" '/menuentry / {print $2}' /boot/grub/grub.cfg || true
   exit 1
 fi
 
-GRUB_ENTRY="${ENTRY}"
-[ -n "${SUBMENU:-}" ] && GRUB_ENTRY="${SUBMENU}>${ENTRY}"
-
-grub-set-default "$GRUB_ENTRY"
-echo "grub default: $GRUB_ENTRY"
+if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
+  # Already running the target. While a one-shot boot of it awaits confirmation, the confirm
+  # timer owns the default; otherwise (re)assert it.
+  if [ -s "$BOOT_PENDING_FILE" ]; then
+    echo "running $TARGET_KERNEL, confirmation pending; GRUB default left to nuc16pro-boot-confirm"
+  else
+    grub-set-default "$GRUB_ENTRY"
+    echo "grub default: $GRUB_ENTRY"
+  fi
+else
+  # About to reboot into the target. Boot it once, and keep the default on a kernel that is
+  # known to boot: the running one, unless the new package just replaced it in place (same
+  # version rebuild), in which case the newest other kernel, normally the distro's generic one.
+  FALLBACK_KERNEL=""
+  if [ "$CURRENT_KERNEL" != "$TARGET_KERNEL" ] && [ -e "/boot/vmlinuz-$CURRENT_KERNEL" ]; then
+    FALLBACK_KERNEL="$CURRENT_KERNEL"
+  else
+    FALLBACK_KERNEL="$(
+      for k in /boot/vmlinuz-*; do
+        [ -e "$k" ] || continue
+        v="${k#/boot/vmlinuz-}"
+        [ "$v" = "$TARGET_KERNEL" ] || printf '%s\n' "$v"
+      done | sort -V | tail -n1
+    )"
+  fi
+  if [ -n "$FALLBACK_KERNEL" ] && FALLBACK_ENTRY="$(grub_entry_for "$FALLBACK_KERNEL")"; then
+    grub-set-default "$FALLBACK_ENTRY"
+    grub-reboot "$GRUB_ENTRY"
+    echo "$TAG $TARGET_KERNEL" > "$BOOT_PENDING_FILE"
+    echo "grub: booting $TARGET_KERNEL once; default stays $FALLBACK_KERNEL until it is confirmed"
+  else
+    grub-set-default "$GRUB_ENTRY"
+    echo "warn: no other kernel to fall back to; $TARGET_KERNEL is the default with no fallback"
+  fi
+fi
 grub-editenv list || true
+fi
 
 echo "$TAG" > "$LAST_TAG_FILE"
 
@@ -1043,6 +1221,8 @@ echo "log:        $LOG"
 
 if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
   echo "already on target kernel, tuning applied, no reboot"
+elif [ "$NEED_REBOOT_ONLY" -eq 3 ]; then
+  echo "staying on $CURRENT_KERNEL ($TAG failed to boot here), tuning applied, no reboot"
 else
   sync
   systemctl reboot

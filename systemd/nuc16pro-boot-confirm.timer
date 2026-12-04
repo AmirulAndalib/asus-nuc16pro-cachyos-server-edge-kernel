@@ -1,0 +1,9 @@
+[Unit]
+Description=Check a kernel booted once by the updater, 3 minutes into each boot
+
+[Timer]
+OnBootSec=3min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

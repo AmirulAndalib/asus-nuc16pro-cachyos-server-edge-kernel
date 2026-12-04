@@ -130,11 +130,13 @@ final `.config`, and `CPU_TARGET` from a compiled object's command line. Check t
 there, not in `/proc/config.gz`, which shows the x86-64-v3 Kconfig floor. Release candidates are
 published as pre-releases.
 
-Every `.deb`, scheduler binary, updater and firmware bundle carries a signed build-provenance
-attestation from the workflow's own identity:
+Every `.deb`, scheduler binary and unit, scx_loader DBus and polkit file, updater and firmware
+bundle carries a signed build-provenance attestation from the workflow's own identity. Only runs
+on `master` publish, and the updater on the box installs nothing until that attestation checks out
+(see below). To check one by hand:
 
 ```bash
-gh attestation verify linux-image-*.deb --repo AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel
+gh attestation verify linux-image-*.deb --repo AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel   --signer-workflow AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/.github/workflows/build-cachyos-server.yml   --source-ref refs/heads/master
 ```
 
 ## Pipeline
@@ -191,9 +193,15 @@ Edit a source, re-run the assembler, and commit both; CI fails if they differ.
 
 The timer runs it daily at 04:00. Each run:
 
-- Updates itself from the newest kernel release it has not seen, after checking the sha256 and
-  that the new copy parses. `NUC16PRO_SELF_UPDATE=0` turns this off.
-- Installs a new kernel release: checksums, architecture check, `dpkg -i`, with
+- Checks build provenance before installing anything it downloads: the file's attestation must
+  name this repository's build workflow for that stream, run from `master` (`gh attestation
+  verify` against a bundle from the public attestations API; gh comes from GitHub's apt
+  repository because Ubuntu's is too old to have the command). A file that fails, or whose
+  attestation is not published yet, is not installed, and the next run retries.
+  `NUC16PRO_VERIFY_PROVENANCE=0` skips the check for one manual run.
+- Updates itself from the newest kernel release it has not seen, after checking the sha256,
+  provenance and that the new copy parses. `NUC16PRO_SELF_UPDATE=0` turns this off.
+- Installs a new kernel release: checksums, provenance, architecture check, `dpkg -i`, with
   `linux-image-generic` installed as a fallback.
 - Installs the newest scheduler release and runs `scx_cosmos` through `scx_loader` in Server
   mode, ordered before `docker.service`; falls back to a direct unit with the chain
@@ -214,13 +222,21 @@ The timer runs it daily at 04:00. Each run:
   `gnome-remote-desktop` is installed.
 - Replaces `plymouth-quit-wait` with a no-op on this headless box.
 - Sets the kernel command line to
-  `threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0`
-  and removes `splash`.
+  `threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0 panic=10`
+  and removes `splash`. `panic=10` reboots 10 s after a kernel panic instead of hanging.
 - Adds `lz4` and `asus_wmi` to the initramfs modules and removes a stale `i915.enable_guc=3`.
 - Purges older custom kernels, keeping the release's kernel and the running one.
 - Rebuilds the initramfs and GRUB config only when a kernel, the command line, `crypttab`, the
   initramfs module list, the modprobe files or the microcode changed
-  (`NUC16PRO_FORCE_REGEN=1` forces it), and makes the new kernel the GRUB default.
+  (`NUC16PRO_FORCE_REGEN=1` forces it).
+- Boots a new kernel once instead of making it the default. `grub-reboot` arms a one-shot boot,
+  the GRUB default stays on a kernel known to boot (the running one, or the distro's generic
+  kernel when a same-version rebuild replaced the running one in place), and
+  `nuc16pro-boot-confirm.timer`, 3 minutes into the next boot, makes the new kernel the default
+  once it is running with sshd up. A kernel that panics reboots (`panic=10`) into the old
+  default; its release goes into `failed-tag` and is not tried again until a newer one appears.
+  A hang that never panics still needs a power cycle (the box has no hardware watchdog), after
+  which it also comes up on the old default.
 - Installs the health check (`nuc16pro-healthcheck.timer`, 5 minutes after boot and daily).
 - Keeps 60 run logs and 30 GRUB backups, and reboots only when it installed a new kernel.
 

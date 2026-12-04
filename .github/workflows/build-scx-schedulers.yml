@@ -195,9 +195,11 @@ jobs:
           if-no-files-found: warn
           overwrite: true
 
+      # Only master publishes: the box's updater refuses binaries whose attestation names any
+      # other ref. A run dispatched on a branch still builds and uploads the artifact.
       - name: Create GitHub Release
         id: release
-        if: steps.preflight.outputs.skip != 'true'
+        if: steps.preflight.outputs.skip != 'true' && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -284,9 +286,12 @@ jobs:
         #   gh attestation verify <file> --repo <owner>/<repo>
         # These binaries run as root on the target box via scx_loader, so being able to prove
         # where they came from is worth the one extra step.
-        if: steps.preflight.outputs.skip != 'true'
+        if: steps.preflight.outputs.skip != 'true' && github.ref == 'refs/heads/master'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
+          # scx_* also matches scx_loader.service. The DBus and polkit files are attested too:
+          # the updater installs them as root and checks every file it installs.
           subject-path: |
             dist/scx_*
             dist/scxctl
+            dist/org.scx.Loader.*

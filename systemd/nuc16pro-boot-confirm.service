@@ -1,0 +1,8 @@
+[Unit]
+Description=Make a kernel booted once by the updater the GRUB default once it is up
+After=multi-user.target ssh.socket ssh.service
+ConditionPathExists=/var/lib/nuc16pro-kernel-updater/boot-pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nuc16pro-boot-confirm

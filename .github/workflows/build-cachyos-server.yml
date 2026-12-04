@@ -521,9 +521,12 @@ jobs:
           compression-level: 0
           overwrite: true
 
+      # Only master publishes. The box's updater installs nothing whose attestation names a
+      # different ref, so a release built on another branch could never be installed; a run
+      # dispatched on a branch still builds and uploads the artifact, as a test.
       - name: Create GitHub Release
         id: release
-        if: steps.preflight.outputs.skip != 'true' && inputs.publish != false
+        if: steps.preflight.outputs.skip != 'true' && inputs.publish != false && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -630,7 +633,7 @@ jobs:
         #   gh attestation verify <file> --repo <owner>/<repo>
         # which matters here because the updater pulls these .debs onto a machine that is
         # internet-exposed. Uses the job's OIDC identity - no secret to manage.
-        if: steps.preflight.outputs.skip != 'true' && inputs.publish != false
+        if: steps.preflight.outputs.skip != 'true' && inputs.publish != false && github.ref == 'refs/heads/master'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: |

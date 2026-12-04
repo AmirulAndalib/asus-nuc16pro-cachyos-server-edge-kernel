@@ -1,0 +1,3 @@
+# Python tools the lint workflow installs. Pinned so a linter release cannot change CI
+# results without a commit; Dependabot (pip, weekly) proposes each new version.
+zizmor==1.33.1
