@@ -23,7 +23,7 @@ LOCK_FILE="/run/nuc16pro-kernel-updater.lock"
 
 # Kept identical to the Ubuntu updater's GRUB_CMDLINE_ADD; scripts/repo-audit.sh fails the build
 # if the two drift apart.
-CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0"
+CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0 panic=10"
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
 # shellcheck source=/dev/null  # the target system's file, not part of this repo
