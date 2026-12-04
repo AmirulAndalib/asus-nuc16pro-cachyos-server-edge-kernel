@@ -190,10 +190,10 @@ vm.dirty_background_ratio          = 5
 vm.dirty_ratio                     = 20
 
 # le9uo (patch 0600): keep the anon floor, drop the hard clean-file floor. With clean_min_ratio=15
-# two boots on this box (2026-12-03 and 2026-12-04) went global OOM within 3 minutes with 26-29 GB
-# of swap free: clean file pages sat exactly on the 15% floor, and under MGLRU le9uo then makes
-# anon the only type reclaim may take, while freshly started containers' anon could not yet be
-# evicted. clean_low_ratio is left at 0 too: under MGLRU it forces anon the same way.
+# two boots on this box (both 2026-12-04) went global OOM within 3 minutes with 26-29 GB of swap
+# free: clean file pages sat exactly on the 15% floor, under MGLRU le9uo then makes anon the only
+# type reclaim may take, and anon reclaim made no progress. clean_low_ratio is left at 0 too:
+# under MGLRU it forces anon the same way (docs/TUNING-FINDINGS.md section 23).
 # Leading "-": a kernel built without the patch has no such keys.
 -vm.anon_min_ratio                 = 15
 -vm.clean_low_ratio                = 0
