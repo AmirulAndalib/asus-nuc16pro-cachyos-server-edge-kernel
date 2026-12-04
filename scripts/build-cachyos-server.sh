@@ -412,7 +412,9 @@ LTO_CACHE_FLAGS="--thinlto-cache-dir=/kcache/thinlto --thinlto-cache-policy=cach
 # Code generation targets the Core Ultra 7 356H itself. clang's pantherlake target enables
 # four extensions this SKU does not have (ENQCMD, PCONFIG, PREFETCHI, SGX) and omits one it
 # does (WBNOINVD); with those five corrections the predefined feature macros are identical to
-# `clang -march=native` run on the box (clang 21.1.8, 2026-11-30). KCFLAGS is appended after
+# `clang -march=native` run on the box (clang 21.1.8, 2026-11-30; re-checked with LLVM's clang
+# 23.1.7 on 2026-12-04: identical, and that clang no longer puts PREFETCHI in pantherlake, so
+# -mno-prefetchi is now a no-op kept for older compilers). KCFLAGS is appended after
 # the arch Makefile's -march=x86-64-v3, so it is the one that applies to every C object.
 # Kconfig stays at GENERIC_CPU / X86_64_VERSION=3 on purpose: that is the floor for the
 # boot-time required-feature check and the Rust target, and it needs no source patch that

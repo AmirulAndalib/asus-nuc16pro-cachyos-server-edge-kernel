@@ -34,8 +34,9 @@ list.
 ## Safety rules
 
 - The helper's clang must print the same version line as the builder's, or the build does not
-  use distcc. Both images are `ubuntu:26.04` with the distro clang; re-run `install.sh` after
-  Ubuntu moves clang, so the two stay in step.
+  use distcc. Both take the newest LLVM release from llvm/llvm-project (x86-64 and arm64 builds
+  of one release print the same line); re-run `install.sh` after each LLVM release, so the two
+  stay in step.
 - The CI key is not the admin key, cannot open a shell, cannot name paths outside
   `/srv/kbuild-cache`, and can tunnel nowhere but distccd. `authorized_keys` is root-owned.
 - An upload is unpacked into a fresh directory and refused whole if it holds links or special
