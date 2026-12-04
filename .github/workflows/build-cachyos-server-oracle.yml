@@ -4,11 +4,14 @@ name: Build ASUS NUC 16 Pro CachyOS ServerMax Kernel (Oracle A1 ARM64 cross)
 # on.workflow_run.workflows, and a workflow_run trigger that names a workflow it cannot
 # resolve fails silently. That check asserts the two stay in sync, so rename both together.
 #
-# This is the FALLBACK builder, not the primary one. version-drift-check.yml deliberately
-# never dispatches it on drift: the self-hosted runner may be powered down, in which case a
-# dispatch queues indefinitely instead of failing, and racing it against the GitHub-hosted
-# build can publish two releases for one kernel version. Its 21:00 UTC cron, 12 h after the
-# primary build, is what covers the "GitHub-hosted build failed" case.
+# This is the FALLBACK builder, not the primary one, and it is currently disabled: no
+# self-hosted runner is registered (the Oracle A1 host now serves the primary build as its
+# ccache and distcc helper, see oracle/kbuild-helper). Re-register an oracle-a1 runner and
+# re-enable the workflow to bring it back. version-drift-check.yml deliberately never
+# dispatches it on drift: a dispatch to an absent or powered-down runner queues indefinitely
+# instead of failing, and racing it against the GitHub-hosted build can publish two releases
+# for one kernel version. When enabled, its 21:00 UTC cron, 12 h after the primary build, is
+# what covers the "GitHub-hosted build failed" case.
 
 run-name: >-
   Oracle A1 cross-build (${{ github.event_name == 'workflow_dispatch'
@@ -111,6 +114,8 @@ jobs:
             if [ -n "$CACHY_MAJOR" ]; then
               KVER="${CACHY_MAJOR}.${CACHY_MINOR:-0}"
             fi
+            # pkgrel: same parse and same rule as build-cachyos-server.yml.
+            CACHY_PKGREL="$(sed -n 's/^pkgrel=[\"'\'']*\([0-9][0-9.]*\)[\"'\'']*[[:space:]]*$/\1/p' "$PKGBUILD" | head -1)"
           fi
 
           CACHY_COMMIT="$(git -C "$CACHY_TMPDIR" rev-parse --short HEAD || true)"
@@ -134,10 +139,21 @@ jobs:
             --json tagName \
             --jq '.[].tagName' 2>/dev/null || true)"
 
+          LATEST_TAG="$(echo "$RECENT" | grep -F "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-" | head -1 || true)"
+          BUILT_PKGREL=""
+          if [ -n "$LATEST_TAG" ]; then
+            BUILT_PKGREL="$(gh release download "$LATEST_TAG" --repo "$REPO" -p BUILD_MANIFEST -O - 2>/dev/null \
+              | sed -n 's/^PKGREL=\([0-9][0-9.]*\)$/\1/p' | head -1 || true)"
+          fi
+
           if [ "$FORCE_BUILD" = "true" ]; then
             echo "FORCE: skipping version check, building regardless"
             echo "skip=false" >> "$GITHUB_OUTPUT"
-          elif echo "$RECENT" | grep -qE "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-"; then
+          elif [ -n "$LATEST_TAG" ] && [ -n "${CACHY_PKGREL:-}" ] && [ -n "$BUILT_PKGREL" ] \
+               && [ "$CACHY_PKGREL" != "$BUILT_PKGREL" ]; then
+            echo "BUILD: CachyOS re-cut $KVER as pkgrel $CACHY_PKGREL; the newest release is pkgrel $BUILT_PKGREL"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$LATEST_TAG" ]; then
             echo "SKIP: $KVER already has a servermax release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             {
@@ -412,6 +428,10 @@ jobs:
           - LTO: \`${LTO}\`
           - Optimisation level: \`-${OPT_LEVEL}\`
           - CPU target: \`${CPU_TARGET}\` (\`${CPU_CFLAGS}\`, read back from the compiled objects), Kconfig floor \`${KCONFIG_CPU_FLOOR}\`
+          - Build fallback: \`${BUILD_FALLBACK:-none}\` (\`unpatched\` means the extra patches failed to compile and this is the plain CachyOS kernel)
+          - Polly loop optimiser: \`${POLLY:-absent}\`
+          - Extra patches applied: \`${APPLIED_PATCHES:-none}\`
+          - Extra patches skipped (no longer apply, need a rebase): \`${SKIPPED_PATCHES:-none}\`
           - Timer frequency: \`${TIMER_HZ} Hz\`
           - Preemption model: \`${PREEMPT}\`
           - THP: \`${THP}\`
@@ -430,7 +450,7 @@ jobs:
           - I/O scheduler: \`adios\`; io_uring / XDP sockets / TLS offload enabled
           - THP: \`always\`, **plus multi-size THP (mTHP) orders 16k/32k/64k enabled**. Measured on this hardware: with only the 2MB PMD order available, 81% of THP faults fell back to 4k pages; enabling the mid orders took per-order success to 93-97%.
           - dm-crypt: \`no_read_workqueue\` + \`no_write_workqueue\` on every LUKS device. With hardware AES (VAES/AVX2) the encryption is cheaper than the workqueue round-trip it replaces.
-          - NVMe power states off (\`nvme_core.default_ps_max_latency_us=0\`); TCP \`bbr\` + \`fq\`
+          - NVMe power states off (\`nvme_core.default_ps_max_latency_us=0\`); TCP \`bbr3\` + \`fq\`
           - CPU vulnerability mitigations: \`auto\` (kept on - internet-exposed)
 
           ### SHA-256 Checksums

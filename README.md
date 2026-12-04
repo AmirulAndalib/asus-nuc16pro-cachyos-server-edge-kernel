@@ -37,7 +37,7 @@ the build that clears it ([findings 14 and 15](docs/TUNING-FINDINGS.md#15-drift-
 | Ethernet       | 2x Intel I226-V 2.5GbE (`igc`) |
 | WiFi           | Intel Wi-Fi 7 BE211 (`iwlwifi` with the `iwlmld` op mode, 320 MHz, MLO, BT 6.0) |
 | Storage        | 2x NVMe: Crucial P310 (Gen4 x4), Micron 2200 (Gen3 x4) |
-| Memory         | 2x 16 GB DDR5-4800 CSO-DIMM |
+| Memory         | 2x 16 GB DDR5-4800 SO-DIMM |
 | Connectivity   | 2x Thunderbolt 4 / USB4, USB 3.2 Gen 2x2 |
 | OS             | Ubuntu 26.04 LTS (amd64) |
 | Power          | 120 W adapter (19 V, 6.32 A) |
@@ -66,7 +66,7 @@ Rows with a link are backed by a measurement in the findings.
 | ------- | ----- |
 | THP | `always`, defrag `defer+madvise`, plus mTHP orders 16k/32k/64k ([measured](docs/TUNING-FINDINGS.md#multi-size-thp-mthp-the-biggest-single-win)); `shrink_underused=1` |
 | MGLRU | Fully enabled (`0x0007`), with zen's frequency-guided promotion (MGLRU-FG v4) |
-| Working set | le9uo protection on: 15% of anon and 15% of clean file pages kept under pressure (`vm.workingset_protection`, `vm.anon_min_ratio`, `vm.clean_min_ratio`) |
+| Working set | le9uo protection on for anon only: once anon pages are under 15% of RAM, none are swapped out (`vm.anon_min_ratio=15`). Its clean-file floor is off (`vm.clean_min_ratio=0`, `vm.clean_low_ratio=0`): at 15% it caused boot-time OOMs with free swap ([finding 23](docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04)) |
 | zswap | zstd, zsmalloc, 30% pool ceiling, shrinker off ([measured](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
 | KSM, DAMON reclaim | Off ([measured](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
 | sysctl | `vm.swappiness=10`, `vm.vfs_cache_pressure=50`, `vm.dirty_background_ratio=5`, `vm.dirty_ratio=20` |
@@ -75,7 +75,7 @@ Rows with a link are backed by a measurement in the findings.
 
 | Setting | Value |
 | ------- | ----- |
-| I/O scheduler | ADIOS for SSD and NVMe, BFQ for HDD (udev rule, ADIOS module loaded at boot) |
+| I/O scheduler | ADIOS (built in) for SSD and NVMe, BFQ for HDD, set by a udev rule |
 | NVMe | Power states off (`nvme_core.default_ps_max_latency_us=0`), `nr_requests=1023` |
 | dm-crypt | `no-read-workqueue,no-write-workqueue` on every LUKS device ([measured](docs/TUNING-FINDINGS.md#dm-crypt-workqueue-bypass)) |
 | Block layer | Kernel-default wbt; `rq_affinity=2` on SSD and NVMe, completion on the submitting CPU. It measured below the noise floor ([earlier test](docs/TUNING-FINDINGS.md#block-layer-tried-wbt-off-plus-rq_affinity2-measured-nothing-reverted)) and is kept as a sound small gain |
@@ -108,7 +108,7 @@ Rows with a link are backed by a measurement in the findings.
 | Interrupts | `threadirqs`; irqbalance not installed ([rejected](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
 | Other | `usbcore.autosuspend=-1`, PCIe ASPM performance with PTM, `tsc=reliable`, RCU lazy off, ASLR at 32 bits (`vm.mmap_rnd_bits`) |
 | Mitigations | `mitigations=auto`, permanently: the box is internet-exposed |
-| Watchdogs | `nmi_watchdog=0`; soft and hard lockup detection kept |
+| Watchdogs | `nmi_watchdog=0` turns off the perf-based hard lockup detector and frees its counter; soft lockup detection stays on |
 | Not used | `nohz_full`, `rcu_nocbs`, `split_lock_mitigate=0` ([rejected](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
 
 The reasons behind these choices are in [finding 20](docs/TUNING-FINDINGS.md#20-why-the-box-is-set-up-the-way-it-is-moved-from-the-readme-2026-11-30).
@@ -150,7 +150,9 @@ gh attestation verify linux-image-*.deb --repo AmirulAndalib/asus-nuc16pro-cachy
 | `build-cachyos-server-oracle.yml` | Disabled | Cross-build fallback for a self-hosted Oracle A1 runner, currently offline |
 
 The kernel build verifies the source tarball against the checksum in the CachyOS PKGBUILD before
-unpacking it, keeps an 8 GB ccache between runs, and skips a version that already has a
+unpacking it, keeps a 24 GB ccache and lld's ThinLTO cache between runs on the Oracle A1 build
+helper, which also takes compile jobs over distcc ([oracle/kbuild-helper](oracle/kbuild-helper/README.md);
+GitHub's cache when the helper is unreachable), and skips a version that already has a
 release unless run with `force`. A kernel that does not print `BOOT_TEST_SUCCESS` in QEMU is
 not released. Every third-party action is pinned to a commit SHA, and Dependabot bumps them
 weekly.
@@ -359,6 +361,9 @@ The findings, newest last:
 | [18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13) | zswap writeback, `-O2` builds, the cooling limit, a self-updating updater |
 | [19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | Panther Lake code generation, the driver patch triage, firmware from upstream |
 | [20](docs/TUNING-FINDINGS.md#20-why-the-box-is-set-up-the-way-it-is-moved-from-the-readme-2026-11-30) | The reasoning behind the settings listed above |
+| [21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02) | The 37 patches taken from other kernel forks |
+| [22](docs/TUNING-FINDINGS.md#22-the-scheduler-moves-from-scx_flash-to-scx_cosmos-2026-12-04) | scx_flash to scx_cosmos, every scheduler benched, BORE dropped |
+| [23](docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04) | le9uo's clean-file floor caused boot-time OOMs; floor turned off |
 
 ## Archive
 

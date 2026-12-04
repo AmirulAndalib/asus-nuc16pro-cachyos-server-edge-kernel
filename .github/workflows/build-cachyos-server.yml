@@ -109,6 +109,10 @@ jobs:
             if [ -n "$CACHY_MAJOR" ]; then
               KVER="${CACHY_MAJOR}.${CACHY_MINOR:-0}"
             fi
+            # pkgrel tells CachyOS re-cuts of one version apart (7.3.7-1 -> 7.3.7-2 is a new
+            # source tarball). Taken only as a literal number; anything else leaves it empty
+            # and the check below falls back to the version alone.
+            CACHY_PKGREL="$(sed -n 's/^pkgrel=[\"'\'']*\([0-9][0-9.]*\)[\"'\'']*[[:space:]]*$/\1/p' "$PKGBUILD" | head -1)"
           fi
 
           CACHY_COMMIT="$(git -C "$CACHY_TMPDIR" rev-parse --short HEAD || true)"
@@ -132,12 +136,26 @@ jobs:
             --json tagName \
             --jq '.[].tagName' 2>/dev/null || true)"
 
+          # Only Panther Lake builds count: an x86-64-v3 release of the same version is the
+          # previous build target and must not stop the first pantherlake build of it. The tag
+          # has no pkgrel, so the newest release's BUILD_MANIFEST says which CachyOS cut it was.
+          # Same comparison as version-drift-check.yml, so the two never disagree and loop.
+          LATEST_TAG="$(echo "$RECENT" | grep -F "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-" | head -1 || true)"
+          BUILT_PKGREL=""
+          if [ -n "$LATEST_TAG" ]; then
+            BUILT_PKGREL="$(gh release download "$LATEST_TAG" --repo "$REPO" -p BUILD_MANIFEST -O - 2>/dev/null \
+              | sed -n 's/^PKGREL=\([0-9][0-9.]*\)$/\1/p' | head -1 || true)"
+          fi
+          echo "CachyOS pkgrel: ${CACHY_PKGREL:-unknown}; newest release ${LATEST_TAG:-none} built pkgrel ${BUILT_PKGREL:-unknown}"
+
           if [ "$FORCE_BUILD" = "true" ]; then
             echo "FORCE: skipping version check, building regardless"
             echo "skip=false" >> "$GITHUB_OUTPUT"
-          # Only Panther Lake builds count: an x86-64-v3 release of the same version is the
-          # previous build target and must not stop the first pantherlake build of it.
-          elif echo "$RECENT" | grep -qE "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-"; then
+          elif [ -n "$LATEST_TAG" ] && [ -n "${CACHY_PKGREL:-}" ] && [ -n "$BUILT_PKGREL" ] \
+               && [ "$CACHY_PKGREL" != "$BUILT_PKGREL" ]; then
+            echo "BUILD: CachyOS re-cut $KVER as pkgrel $CACHY_PKGREL; the newest release is pkgrel $BUILT_PKGREL"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$LATEST_TAG" ]; then
             echo "SKIP: $KVER already has a servermax release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             {
@@ -560,7 +578,7 @@ jobs:
           - I/O scheduler: \`adios\`; io_uring / XDP sockets / TLS offload enabled
           - THP: \`always\`, **plus multi-size THP (mTHP) orders 16k/32k/64k enabled**. Measured on this hardware: with only the 2MB PMD order available, 81% of THP faults fell back to 4k pages; enabling the mid orders took per-order success to 93-97%.
           - dm-crypt: \`no_read_workqueue\` + \`no_write_workqueue\` on every LUKS device. With hardware AES (VAES/AVX2) the encryption is cheaper than the workqueue round-trip it replaces.
-          - NVMe power states off (\`nvme_core.default_ps_max_latency_us=0\`); TCP \`bbr\` + \`fq\`
+          - NVMe power states off (\`nvme_core.default_ps_max_latency_us=0\`); TCP \`bbr3\` + \`fq\`
           - CPU vulnerability mitigations: \`auto\` (kept on - internet-exposed)
 
           ### SHA-256 Checksums
@@ -574,7 +592,7 @@ jobs:
           - Build timestamp: \`${BUILD_DATE_UTC}\`
           - linux-cachyos commit: \`${CACHY_COMMIT}\`
           - Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
-          - Builder: GitHub Actions ubuntu-latest x86-64 (native, Docker container)
+          - Builder: GitHub Actions ubuntu-latest x86-64 (native, Docker container); C compiles shared with the Oracle A1 helper over distcc: \`${DISTCC:-off}\` (its clang is pinned to x86_64 and must print the same version line)
           - Output: Debian/Ubuntu amd64 \`.deb\` packages
           NOTES_EOF
 

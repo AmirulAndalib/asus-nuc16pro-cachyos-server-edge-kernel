@@ -336,10 +336,11 @@ install -Dm644 /dev/stdin /etc/udev/rules.d/60-nuc16pro-ioschedulers.rules <<'UD
 @@FILE:udev/60-nuc16pro-ioschedulers.rules@@
 UDEV
 
-# adios is built as a module (CONFIG_MQ_IOSCHED_ADIOS=m) and, unlike bfq, its module has no
-# "<name>-iosched" autoload alias, so the udev rule's ATTR{queue/scheduler}="adios" write
+# adios is built in now (CONFIG_MQ_IOSCHED_ADIOS=y in config/servermax.config), so this entry is
+# a safety net. On a kernel that builds it as a module it is needed: unlike bfq, the module has
+# no "<name>-iosched" autoload alias, so the udev rule's ATTR{queue/scheduler}="adios" write
 # silently no-ops when adios is not already loaded (SSD/NVMe then fall back to mq-deadline or
-# none). Load it explicitly at boot so it is registered before udev coldplug applies the rule.
+# none). Loading it at boot registers it before udev coldplug applies the rule.
 install -Dm644 /dev/stdin /etc/modules-load.d/nuc16pro-adios.conf <<'MODLOAD'
 @@FILE:modules-load.d/adios.conf@@
 MODLOAD

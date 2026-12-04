@@ -189,6 +189,16 @@ vm.vfs_cache_pressure              = 50
 vm.dirty_background_ratio          = 5
 vm.dirty_ratio                     = 20
 
+# le9uo (patch 0600): keep the anon floor, drop the hard clean-file floor. With clean_min_ratio=15
+# two boots on this box (2026-12-03 and 2026-12-04) went global OOM within 3 minutes with 26-29 GB
+# of swap free: clean file pages sat exactly on the 15% floor, and under MGLRU le9uo then makes
+# anon the only type reclaim may take, while freshly started containers' anon could not yet be
+# evicted. clean_low_ratio is left at 0 too: under MGLRU it forces anon the same way.
+# Leading "-": a kernel built without the patch has no such keys.
+-vm.anon_min_ratio                 = 15
+-vm.clean_low_ratio                = 0
+-vm.clean_min_ratio                = 0
+
 # ASLR: the maximum 32 bits of mmap randomisation on x86-64 (the default is 28). Free hardening
 # for an internet-facing box; linux-tkg sets the same as its Kconfig default.
 vm.mmap_rnd_bits                   = 32
@@ -213,10 +223,11 @@ ACTION=="add|change", KERNEL=="nvme[0-9]n[0-9]", ATTR{queue/rotational}=="0", AT
 UDEV
 
 install -Dm644 /dev/stdin /etc/modules-load.d/nuc16pro-adios.conf <<'MODLOAD'
-# adios I/O scheduler (CONFIG_MQ_IOSCHED_ADIOS=m). Its module lacks the "<name>-iosched"
-# autoload alias that bfq has, so writing "adios" to queue/scheduler from the udev rule
-# (60-nuc16pro-ioschedulers.rules) no-ops unless adios is already loaded - SSD/NVMe then
-# fall back to mq-deadline/none. Load it here so the rule can actually apply it at boot.
+# adios I/O scheduler. Built in since config/servermax.config set CONFIG_MQ_IOSCHED_ADIOS=y, so
+# this line is a safety net for a kernel that builds it as a module: that module lacks the
+# "<name>-iosched" autoload alias bfq has, so the udev rule's queue/scheduler write
+# (60-nuc16pro-ioschedulers.rules) would no-op until adios is loaded, leaving SSD/NVMe on
+# mq-deadline/none.
 adios
 MODLOAD
 
@@ -951,6 +962,16 @@ if [ -f /sys/module/zswap/parameters/shrinker_enabled ]; then
   note "zswap: ${zheld:-0}MB held in a ${zpool:-0}MB pool; shrinker=$zs; since boot ${zwb:-0} pages written back to disk, ${dsi:-0} swapped in from disk"
   [ "$zs" = N ] || flag "zswap shrinker is on - it evicts to disk long before the pool is full on this box (nuc16pro-servermax-mm.service not applied?)"
 fi
+# le9uo (patch 0600). With a clean-file floor of 15% this box went global OOM at boot twice with
+# 26-29 GB of swap free (docs/TUNING-FINDINGS.md section 23); under MGLRU either clean knob
+# makes anon the only reclaimable type while file sits below it, so both ship at 0.
+if [ -r /proc/sys/vm/clean_min_ratio ]; then
+  cmin=$(cat /proc/sys/vm/clean_min_ratio)
+  clow=$(cat /proc/sys/vm/clean_low_ratio 2>/dev/null || echo 0)
+  note "le9uo: anon_min_ratio=$(cat /proc/sys/vm/anon_min_ratio 2>/dev/null) clean_low_ratio=$clow clean_min_ratio=$cmin"
+  { [ "$cmin" = 0 ] && [ "$clow" = 0 ]; } ||
+    flag "le9uo clean-file floor is set (clean_low=$clow clean_min=$cmin): it caused boot-time OOMs with free swap here (99-nuc16pro-servermax.conf not applied?)"
+fi
 
 sec block-perf
 for d in /sys/block/nvme[0-9]n[0-9] /sys/block/sd[a-z]; do
@@ -963,9 +984,9 @@ for d in /sys/block/nvme[0-9]n[0-9] /sys/block/sd[a-z]; do
   # wbt_lat_usec and rq_affinity are REPORTED, not asserted. Both were set to 0/2 in an
   # earlier round on mechanism grounds, then benchmarked with fio over 5 interleaved pairs
   # against the kernel defaults: read 161358 vs 164477 KB/s mean, write 133294 vs 131533,
-  # with per-config spread wider than the difference. No measurable win, so the udev rule
-  # was withdrawn and the kernel defaults are back. Left visible here so a future change
-  # to these values is noticed, but there is nothing to flag.
+  # with per-config spread wider than the difference. wbt went back to the kernel default;
+  # rq_affinity=2 came back in the udev rule on 2026-12-02 as a sound small gain below the
+  # noise floor. Left visible here so a future change is noticed; there is nothing to flag.
   note "$n: sched=$s wbt_lat_usec=$w rq_affinity=$ra nr_requests=$(cat "$d/queue/nr_requests" 2>/dev/null)"
 done
 
