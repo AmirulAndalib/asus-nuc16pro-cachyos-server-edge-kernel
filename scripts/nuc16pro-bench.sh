@@ -385,7 +385,8 @@ main() {
   case "${1:-all}" in
     selftest) # A-vs-A control: alias ultimate to servermax so both arms are identical.
               # If this does not report NOISE, no verdict from this harness is trustworthy.
-              ROUNDS="${ROUNDS:-4}"
+              # (Runs the same ROUNDS as every mode; a ROUNDS:-4 default here never applied,
+              # because ROUNDS is always set at the top.)
               eval 'profile_ultimate() { profile_servermax; }'
               PROFILES="servermax ultimate"
               run_bench selftest-AvsA bench_cpu 1 ;;

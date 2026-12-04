@@ -220,13 +220,21 @@ The timer runs it daily at 04:00. Each run:
   `gnome-remote-desktop` is installed.
 - Replaces `plymouth-quit-wait` with a no-op on this headless box.
 - Sets the kernel command line to
-  `threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0`
-  and removes `splash`.
+  `threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0 panic=10`
+  and removes `splash`. `panic=10` reboots 10 s after a kernel panic instead of hanging.
 - Adds `lz4` and `asus_wmi` to the initramfs modules and removes a stale `i915.enable_guc=3`.
 - Purges older custom kernels, keeping the release's kernel and the running one.
 - Rebuilds the initramfs and GRUB config only when a kernel, the command line, `crypttab`, the
   initramfs module list, the modprobe files or the microcode changed
-  (`NUC16PRO_FORCE_REGEN=1` forces it), and makes the new kernel the GRUB default.
+  (`NUC16PRO_FORCE_REGEN=1` forces it).
+- Boots a new kernel once instead of making it the default. `grub-reboot` arms a one-shot boot,
+  the GRUB default stays on a kernel known to boot (the running one, or the distro's generic
+  kernel when a same-version rebuild replaced the running one in place), and
+  `nuc16pro-boot-confirm.timer`, 3 minutes into the next boot, makes the new kernel the default
+  once it is running with sshd up. A kernel that panics reboots (`panic=10`) into the old
+  default; its release goes into `failed-tag` and is not tried again until a newer one appears.
+  A hang that never panics still needs a power cycle (the box has no hardware watchdog), after
+  which it also comes up on the old default.
 - Installs the health check (`nuc16pro-healthcheck.timer`, 5 minutes after boot and daily).
 - Keeps 60 run logs and 30 GRUB backups, and reboots only when it installed a new kernel.
 

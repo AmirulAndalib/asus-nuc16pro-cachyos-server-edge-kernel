@@ -313,6 +313,30 @@ if [ "$NEED_REBOOT_ONLY" -ne 0 ]; then
   fi
 fi
 
+# Boot fallback state (see nuc16pro-boot-confirm). boot-pending names a kernel that was booted
+# once and not yet confirmed; failed-tag names a release whose kernel did not come up. The
+# confirm timer normally settles both at boot; this repeats the check in case it did not run.
+BOOT_PENDING_FILE="$STATE_DIR/boot-pending"
+FAILED_TAG_FILE="$STATE_DIR/failed-tag"
+if [ -s "$BOOT_PENDING_FILE" ]; then
+  read -r PENDING_TAG PENDING_KERNEL < "$BOOT_PENDING_FILE" || true
+  if [ -n "${PENDING_KERNEL:-}" ] && [ "$CURRENT_KERNEL" != "$PENDING_KERNEL" ]; then
+    echo "warn: $PENDING_TAG ($PENDING_KERNEL) was booted once and did not come up"
+    echo "$PENDING_TAG" > "$FAILED_TAG_FILE"
+    rm -f "$BOOT_PENDING_FILE"
+  fi
+fi
+# A failed release is not tried again: no download, no GRUB change, no reboot (mode 3). The rest
+# of the run (tuning, schedulers, firmware) goes ahead. A newer release clears this; deleting
+# failed-tag retries the same one.
+if [ -s "$FAILED_TAG_FILE" ] && [ "$(cat "$FAILED_TAG_FILE")" = "$TAG" ]; then
+  echo "warn: $TAG did not boot here before; staying on $CURRENT_KERNEL (rm $FAILED_TAG_FILE to retry it)"
+  NEED_REBOOT_ONLY=3
+elif [ -s "$FAILED_TAG_FILE" ]; then
+  echo "a newer release than $(cat "$FAILED_TAG_FILE") (which failed to boot) is out; trying $TAG"
+  rm -f "$FAILED_TAG_FILE"
+fi
+
 if [ "$NEED_REBOOT_ONLY" -eq 0 ]; then
   msg "downloading release assets"
   rm -rf "$WORK_DIR/assets"
@@ -838,7 +862,8 @@ else
   systemctl enable --now nuc16pro-scx-server.service || true
 fi
 
-if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
+# Modes 2 and 3 do not reboot, so a scheduler update has to be picked up live.
+if [ "$NEED_REBOOT_ONLY" -ge 2 ]; then
   SCX_ACTIVE=0
   systemctl is-active --quiet nuc16pro-scx-server.service 2>/dev/null && SCX_ACTIVE=1 || true
   systemctl is-active --quiet scx_loader.service          2>/dev/null && SCX_ACTIVE=1 || true
@@ -981,6 +1006,25 @@ systemctl daemon-reload
 systemctl enable nuc16pro-healthcheck.timer || true
 systemctl start nuc16pro-healthcheck.timer || true
 
+msg "installing boot confirmation"
+# A new kernel is booted once (grub-reboot, set at the end of this script) and becomes the GRUB
+# default only after this timer, 3 minutes into that boot, sees it running with sshd up. If it
+# never comes up, GRUB boots the old default and the tag lands in failed-tag. See the script.
+install -Dm755 /dev/stdin /usr/local/sbin/nuc16pro-boot-confirm <<'BOOT_CONFIRM'
+@@FILE:scripts/nuc16pro-boot-confirm.sh@@
+BOOT_CONFIRM
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-boot-confirm.service <<'BC_SVC'
+@@FILE:systemd/nuc16pro-boot-confirm.service@@
+BC_SVC
+
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-boot-confirm.timer <<'BC_TIMER'
+@@FILE:systemd/nuc16pro-boot-confirm.timer@@
+BC_TIMER
+
+systemctl daemon-reload
+systemctl enable nuc16pro-boot-confirm.timer || true
+
 msg "installing RDP software-Vulkan workaround (Panther Lake Xe3)"
 # gnome-remote-desktop's RDP --handover daemon SIGSEGVs inside the Intel Mesa Vulkan
 # driver (libvulkan_intel.so) on Xe3 while setting up the PipeWire capture pipeline:
@@ -1071,7 +1115,13 @@ done
 # 240s window went from +5257 pages per 120s to exactly 0; zswap still writes back by LRU if
 # the pool ever reaches max_pool_percent. The mm unit asserts the same value at runtime so it
 # applies without waiting for a reboot.
-GRUB_CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0"
+# panic=10 (2026-12-04): reboot 10 s after a panic instead of hanging. kernel.panic was 0, so a
+#   panic early in boot, before kdump-tools loads the crash kernel, stopped the box until someone
+#   power-cycled it; now it reboots, and after a one-shot boot of a new kernel that means GRUB
+#   falls back to the previous default (nuc16pro-boot-confirm). kdump still runs first when it
+#   is loaded. panic_on_oops is already 1, so an oops now reboots too. There is no hardware
+#   watchdog (iTCO_wdt loads but registers no device), so a hang that never panics is not covered.
+GRUB_CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0 panic=10"
 
 if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub; then
   CURRENT="$(grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | \
@@ -1082,7 +1132,7 @@ if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub; then
   for param in i915.enable_guc threadirqs usbcore.autosuspend nvme_core.default_ps_max_latency_us \
                zswap.enabled zswap.shrinker_enabled zswap.compressor \
                zswap.max_pool_percent zswap.zpool rcutree.enable_rcu_lazy \
-               mitigations intel_pstate preempt tsc nmi_watchdog splash; do
+               mitigations intel_pstate preempt tsc nmi_watchdog panic splash; do
     CURRENT="$(echo "$CURRENT" | sed -E "s/(^| )${param}=[^ ]+//g; s/(^| )${param}( |$)/ /g")"
   done
 
@@ -1116,7 +1166,7 @@ TARGET_INITRD=""
 for f in /boot/initrd.img-*"${TAG_KVER}"*cachyos*nuc16pro*; do
   if [ -s "$f" ]; then TARGET_INITRD="$f"; break; fi
 done
-if [ "$NEED_REBOOT_ONLY" -ne 2 ] || [ "${NUC16PRO_FORCE_REGEN:-0}" = 1 ] \
+if [ "$NEED_REBOOT_ONLY" -lt 2 ] || [ "${NUC16PRO_FORCE_REGEN:-0}" = 1 ] \
    || [ -z "$TARGET_INITRD" ] || [ ! -s /boot/grub/grub.cfg ] \
    || [ "$(cat "$BOOT_INPUTS_FILE" 2>/dev/null || true)" != "$BOOT_INPUTS_NOW" ]; then
   update-initramfs -u -k all
@@ -1127,6 +1177,20 @@ else
 fi
 
 msg "setting grub default"
+
+grub_entry_for() {
+  local kernel="$1" submenu entry
+  submenu="$(awk -F"'" '/submenu / {print $2; exit}' /boot/grub/grub.cfg || true)"
+  # index() for fixed-string match - version dots are regex wildcards
+  entry="$(awk -F"'" -v k="$kernel" '/menuentry / && index($0, k) {print $2; exit}' /boot/grub/grub.cfg || true)"
+  [ -n "$entry" ] || return 1
+  if [ -n "$submenu" ]; then printf '%s>%s\n' "$submenu" "$entry"; else printf '%s\n' "$entry"; fi
+}
+
+if [ "$NEED_REBOOT_ONLY" -eq 3 ]; then
+  echo "$TAG failed to boot before; GRUB left as it is"
+  grub-editenv list || true
+else
 
 ALL_TARGET_KERNELS="$(
   for k in /boot/vmlinuz-*cachyos*nuc16pro*servermax*; do
@@ -1153,24 +1217,49 @@ fi
 
 echo "target: $TARGET_KERNEL"
 
-SUBMENU="$(awk -F"'" '/submenu / {print $2; exit}' /boot/grub/grub.cfg || true)"
-
-# index() for fixed-string match - version dots are regex wildcards
-ENTRY="$(awk -F"'" -v k="$TARGET_KERNEL" \
-  '/menuentry / && index($0, k) {print $2; exit}' /boot/grub/grub.cfg || true)"
-
-if [ -z "${ENTRY:-}" ]; then
+if ! GRUB_ENTRY="$(grub_entry_for "$TARGET_KERNEL")"; then
   echo "error: GRUB entry not found for $TARGET_KERNEL"
   awk -F"'" '/menuentry / {print $2}' /boot/grub/grub.cfg || true
   exit 1
 fi
 
-GRUB_ENTRY="${ENTRY}"
-[ -n "${SUBMENU:-}" ] && GRUB_ENTRY="${SUBMENU}>${ENTRY}"
-
-grub-set-default "$GRUB_ENTRY"
-echo "grub default: $GRUB_ENTRY"
+if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
+  # Already running the target. While a one-shot boot of it awaits confirmation, the confirm
+  # timer owns the default; otherwise (re)assert it.
+  if [ -s "$BOOT_PENDING_FILE" ]; then
+    echo "running $TARGET_KERNEL, confirmation pending; GRUB default left to nuc16pro-boot-confirm"
+  else
+    grub-set-default "$GRUB_ENTRY"
+    echo "grub default: $GRUB_ENTRY"
+  fi
+else
+  # About to reboot into the target. Boot it once, and keep the default on a kernel that is
+  # known to boot: the running one, unless the new package just replaced it in place (same
+  # version rebuild), in which case the newest other kernel, normally the distro's generic one.
+  FALLBACK_KERNEL=""
+  if [ "$CURRENT_KERNEL" != "$TARGET_KERNEL" ] && [ -e "/boot/vmlinuz-$CURRENT_KERNEL" ]; then
+    FALLBACK_KERNEL="$CURRENT_KERNEL"
+  else
+    FALLBACK_KERNEL="$(
+      for k in /boot/vmlinuz-*; do
+        [ -e "$k" ] || continue
+        v="${k#/boot/vmlinuz-}"
+        [ "$v" = "$TARGET_KERNEL" ] || printf '%s\n' "$v"
+      done | sort -V | tail -n1
+    )"
+  fi
+  if [ -n "$FALLBACK_KERNEL" ] && FALLBACK_ENTRY="$(grub_entry_for "$FALLBACK_KERNEL")"; then
+    grub-set-default "$FALLBACK_ENTRY"
+    grub-reboot "$GRUB_ENTRY"
+    echo "$TAG $TARGET_KERNEL" > "$BOOT_PENDING_FILE"
+    echo "grub: booting $TARGET_KERNEL once; default stays $FALLBACK_KERNEL until it is confirmed"
+  else
+    grub-set-default "$GRUB_ENTRY"
+    echo "warn: no other kernel to fall back to; $TARGET_KERNEL is the default with no fallback"
+  fi
+fi
 grub-editenv list || true
+fi
 
 echo "$TAG" > "$LAST_TAG_FILE"
 
@@ -1202,6 +1291,8 @@ echo "log:        $LOG"
 
 if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
   echo "already on target kernel, tuning applied, no reboot"
+elif [ "$NEED_REBOOT_ONLY" -eq 3 ]; then
+  echo "staying on $CURRENT_KERNEL ($TAG failed to boot here), tuning applied, no reboot"
 else
   sync
   systemctl reboot
