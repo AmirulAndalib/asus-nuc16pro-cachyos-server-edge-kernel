@@ -54,6 +54,49 @@ boot_inputs_fingerprint() {
   } | sha256sum | cut -d' ' -f1
 }
 
+# Provenance. SHA256SUMS ships in the same release as the files it lists, so it proves a
+# download was not damaged, not who built it: anyone able to replace release assets could
+# replace both. Every kernel package, the updater, the scx binaries and the firmware bundle are
+# also attested by the workflow that built them (actions/attest-build-provenance, Sigstore's
+# public instance because this repository is public). This checks that attestation: the file's
+# digest was signed by the named workflow of this repository, run from master.
+#
+# The bundle comes from the public attestations API (no login; 60 requests an hour per address)
+# and gh checks it against Sigstore's trust root. Anything that fails, including an attestation
+# not published yet, returns non-zero and the caller keeps what is installed; the next run tries
+# again. NUC16PRO_VERIFY_PROVENANCE=0 skips the check for one manual run.
+ATTEST_DIR="$STATE_DIR/attest"
+verify_provenance() {
+  local file="$1" workflow="$2" digest bundle
+  if [ "${NUC16PRO_VERIFY_PROVENANCE:-1}" != 1 ]; then
+    echo "provenance: check skipped for $(basename "$file") (NUC16PRO_VERIFY_PROVENANCE=0)"
+    return 0
+  fi
+  if ! gh attestation verify --help >/dev/null 2>&1; then
+    echo "warn: provenance: gh with 'attestation verify' is not installed"
+    return 1
+  fi
+  install -d -m 0700 "$ATTEST_DIR"
+  digest="$(sha256sum "$file" | cut -d' ' -f1)"
+  bundle="$ATTEST_DIR/sha256-$digest.jsonl"
+  if ! fetch "https://api.github.com/repos/${OWNER_REPO}/attestations/sha256:${digest}" |
+       jq -ce '.attestations[].bundle' > "$bundle" || [ ! -s "$bundle" ]; then
+    echo "warn: provenance: no attestation found for $(basename "$file") (not published yet, or the API is unreachable)"
+    rm -f "$bundle"
+    return 1
+  fi
+  if ! env -u GH_TOKEN -u GITHUB_TOKEN HOME="$ATTEST_DIR" GH_CONFIG_DIR="$ATTEST_DIR/gh" \
+       gh attestation verify "$file" --bundle "$bundle" --repo "$OWNER_REPO" \
+       --signer-workflow "$OWNER_REPO/.github/workflows/$workflow" \
+       --source-ref refs/heads/master >/dev/null; then
+    echo "warn: provenance: $(basename "$file") is not attested by $workflow on master"
+    rm -f "$bundle"
+    return 1
+  fi
+  rm -f "$bundle"
+  echo "provenance: $(basename "$file") built by $workflow on master"
+}
+
 # Keep newest installed cachyos-nuc16pro kernel + currently running kernel.
 # Purge all other cachyos-nuc16pro image and header packages.
 # Must run before update-initramfs to avoid regenerating for kernels about to be removed.
@@ -124,6 +167,22 @@ for _ in $(seq 1 60); do
 done
 apt-get update -qq
 apt-get install -y curl jq ca-certificates ethtool lm-sensors zstd iucode-tool
+
+# gh checks the build attestations (verify_provenance). 'gh attestation' arrived in gh 2.49 and
+# Ubuntu's archive carries an older gh (2.46 on 26.04), so take gh from GitHub's own apt
+# repository, set up the way cli.github.com documents. Without it the provenance check fails and
+# nothing new is installed, so a failure here is loud but not fatal.
+if ! grep -rqs 'cli.github.com/packages' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+  install -d -m 0755 /etc/apt/keyrings
+  if fetch -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+       https://cli.github.com/packages/githubcli-archive-keyring.gpg; then
+    chmod 0644 /etc/apt/keyrings/githubcli-archive-keyring.gpg
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list
+    apt-get update -qq || true
+  fi
+fi
+apt-get install -y gh || echo "warn: gh could not be installed; new releases will not pass the provenance check"
 
 msg "ensuring media (VA-API) + diagnostic userspace"
 # The kernel alone does not provide VA-API: hardware transcode needs the Intel iHD userspace
@@ -209,6 +268,9 @@ self_update() {
     echo "warn: self-update: $name from $TAG does not parse"
     return 1
   fi
+  # This file replaces the script that runs as root every night, so it gets the same provenance
+  # check as the kernel. On failure the tag is not recorded as seen, and the next run retries.
+  verify_provenance "$new" build-cachyos-server.yml || return 1
 
   echo "$TAG" > "$seen"
   if cmp -s "$new" "$self"; then
@@ -278,6 +340,17 @@ if [ "$NEED_REBOOT_ONLY" -eq 0 ]; then
 
   msg "verifying checksums"
   sha256sum -c SHA256SUMS
+
+  msg "verifying build provenance"
+  # Fail closed: nothing is installed and the running kernel stays. If the release was built by
+  # build-cachyos-server-oracle.yml (disabled; no runner registered) this check rejects it, and
+  # that workflow has to be named here before it is brought back.
+  for deb in *.deb; do
+    verify_provenance "$deb" build-cachyos-server.yml || {
+      echo "error: $deb from $TAG failed the provenance check; nothing installed, the next run retries"
+      exit 1
+    }
+  done
 
   msg "verifying package architecture"
   for deb in *.deb; do
@@ -530,18 +603,32 @@ install_scx_from_release() {
 
   grep -q 'SHA256SUMS' "$scx_work/urls.txt" || { echo "error: no SHA256SUMS asset in $scx_tag"; return 1; }
 
+  # Every failure in here needs its own "|| exit 1". The subshell sits on the left of
+  # "|| return 1", and bash ignores set -e for everything inside such a command, so before this
+  # was spelled out a failed download or checksum went on to install the binaries anyway.
   (
-    cd "$scx_work"
+    cd "$scx_work" || exit 1
     while IFS= read -r url; do
       [ -z "$url" ] && continue
       echo "  -> $url"
-      fetch -JO "$url"
+      fetch -JO "$url" || exit 1
     done < urls.txt
 
     ls -lh
     cat BUILD_MANIFEST 2>/dev/null || true
 
-    sha256sum -c SHA256SUMS
+    sha256sum -c SHA256SUMS || exit 1
+
+    # Everything installed below runs as root or sets root's policy (the polkit action), so each
+    # file must be attested by the scx workflow on master. Releases before 2026-12-04 did not
+    # attest the DBus and polkit files, so such a tag is refused and the installed schedulers
+    # stay until the next scx build publishes one that passes.
+    for f in scx_cosmos scx_cake scx_pandemonium scx_bpfland scx_p2dq scx_rusty scx_lavd \
+             scx_loader scxctl scx_loader.service org.scx.Loader.service org.scx.Loader.conf \
+             org.scx.Loader.policy; do
+      [ -f "$f" ] || continue
+      verify_provenance "$f" build-scx-schedulers.yml || exit 1
+    done
 
     # Each scheduler is installed if the release carries it; at least one must be there,
     # or the release is broken.
@@ -809,6 +896,8 @@ install_firmware_from_release() {
     fetch -o "$dir/$name" "$url" || return 1
   done
   (cd "$dir" && sha256sum --strict -c SHA256SUMS) || { echo "warn: firmware: checksum mismatch in $fw_tag"; return 1; }
+  verify_provenance "$dir/nuc16pro-firmware.tar.zst" build-firmware.yml || return 1
+  verify_provenance "$dir/firmware-files.txt" build-firmware.yml || return 1
 
   # Accept only the two destinations this step owns, and no path that climbs out of them.
   if zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -tf - |

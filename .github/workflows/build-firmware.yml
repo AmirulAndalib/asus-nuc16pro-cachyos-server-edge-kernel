@@ -176,7 +176,9 @@ jobs:
   publish:
     name: Publish firmware release
     needs: [preflight, build]
-    if: needs.preflight.outputs.publish == 'true'
+    # Only master publishes: the box's updater refuses a bundle whose attestation names any
+    # other ref. A run dispatched on a branch still builds and uploads the artifact.
+    if: needs.preflight.outputs.publish == 'true' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

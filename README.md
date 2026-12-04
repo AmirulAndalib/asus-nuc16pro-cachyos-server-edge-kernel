@@ -128,11 +128,13 @@ final `.config`, and `CPU_TARGET` from a compiled object's command line. Check t
 there, not in `/proc/config.gz`, which shows the x86-64-v3 Kconfig floor. Release candidates are
 published as pre-releases.
 
-Every `.deb`, scheduler binary, updater and firmware bundle carries a signed build-provenance
-attestation from the workflow's own identity:
+Every `.deb`, scheduler binary and unit, scx_loader DBus and polkit file, updater and firmware
+bundle carries a signed build-provenance attestation from the workflow's own identity. Only runs
+on `master` publish, and the updater on the box installs nothing until that attestation checks out
+(see below). To check one by hand:
 
 ```bash
-gh attestation verify linux-image-*.deb --repo AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel
+gh attestation verify linux-image-*.deb --repo AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel   --signer-workflow AmirulAndalib/asus-nuc16pro-cachyos-server-edge-kernel/.github/workflows/build-cachyos-server.yml   --source-ref refs/heads/master
 ```
 
 ## Pipeline
@@ -189,9 +191,15 @@ Edit a source, re-run the assembler, and commit both; CI fails if they differ.
 
 The timer runs it daily at 04:00. Each run:
 
-- Updates itself from the newest kernel release it has not seen, after checking the sha256 and
-  that the new copy parses. `NUC16PRO_SELF_UPDATE=0` turns this off.
-- Installs a new kernel release: checksums, architecture check, `dpkg -i`, with
+- Checks build provenance before installing anything it downloads: the file's attestation must
+  name this repository's build workflow for that stream, run from `master` (`gh attestation
+  verify` against a bundle from the public attestations API; gh comes from GitHub's apt
+  repository because Ubuntu's is too old to have the command). A file that fails, or whose
+  attestation is not published yet, is not installed, and the next run retries.
+  `NUC16PRO_VERIFY_PROVENANCE=0` skips the check for one manual run.
+- Updates itself from the newest kernel release it has not seen, after checking the sha256,
+  provenance and that the new copy parses. `NUC16PRO_SELF_UPDATE=0` turns this off.
+- Installs a new kernel release: checksums, provenance, architecture check, `dpkg -i`, with
   `linux-image-generic` installed as a fallback.
 - Installs the newest scheduler release and runs `scx_cosmos` through `scx_loader` in Server
   mode, ordered before `docker.service`; falls back to a direct unit with the chain
