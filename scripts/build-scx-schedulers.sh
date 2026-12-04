@@ -43,7 +43,16 @@ rm -rf "$BUILD"
 # Bleeding edge by design, like the kernel: SCX_TAG "main-<sha>" builds sched-ext/scx main
 # (the workflow default); any other value is taken as a tag or branch name.
 case "$SCX_TAG" in main-*) SCX_REF=main ;; *) SCX_REF="$SCX_TAG" ;; esac
-git clone --depth=1 --branch "$SCX_REF" https://github.com/sched-ext/scx.git "$BUILD"
+if [ "$SCX_REF" = main ] && [ -n "${SCX_COMMIT_FULL:-}" ]; then
+  # Fetch the commit the workflow resolved, not whatever main is by now: the tag names it.
+  [ "main-${SCX_COMMIT_FULL:0:12}" = "$SCX_TAG" ] ||
+    { echo "error: SCX_COMMIT_FULL $SCX_COMMIT_FULL does not match $SCX_TAG"; exit 1; }
+  git init -q "$BUILD"
+  git -C "$BUILD" fetch -q --depth=1 https://github.com/sched-ext/scx.git "$SCX_COMMIT_FULL"
+  git -C "$BUILD" checkout -q FETCH_HEAD
+else
+  git clone --depth=1 --branch "$SCX_REF" https://github.com/sched-ext/scx.git "$BUILD"
+fi
 SCX_COMMIT="$(git -C "$BUILD" rev-parse --short HEAD)"
 echo "scx commit: $SCX_COMMIT"
 SCX_BINARIES=("${SCX_REQUIRED[@]}")

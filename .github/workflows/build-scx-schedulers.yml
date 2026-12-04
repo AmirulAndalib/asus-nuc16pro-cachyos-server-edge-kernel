@@ -81,14 +81,18 @@ jobs:
           # Bleeding edge: build sched-ext/scx main HEAD (and scx-loader main), like the
           # kernel tracks the newest CachyOS release. The label carries the commit, so a new
           # upstream commit means a new build and an unchanged one is skipped.
-          SCX_SHA="$(git ls-remote https://github.com/sched-ext/scx.git refs/heads/main | cut -c1-12)"
-          if [ -z "$SCX_SHA" ]; then
+          SCX_FULL="$(git ls-remote https://github.com/sched-ext/scx.git refs/heads/main | cut -f1)"
+          if ! printf '%s' "$SCX_FULL" | grep -qxE '[0-9a-f]{40}'; then
             echo "error: could not resolve sched-ext/scx main"
             exit 1
           fi
+          SCX_SHA="${SCX_FULL:0:12}"
           SCX_TAG="main-${SCX_SHA}"
           echo "Upstream scx tag: $SCX_TAG"
           echo "scx_tag=$SCX_TAG" >> "$GITHUB_OUTPUT"
+          # The build fetches this exact commit: main can move during the minutes before the
+          # container clones, and the release must contain the commit its tag names.
+          echo "scx_commit_full=$SCX_FULL" >> "$GITHUB_OUTPUT"
 
           RECENT="$(gh release list \
             --repo "$REPO" \
@@ -132,6 +136,7 @@ jobs:
           # Resolved from the sched-ext/scx API response, so it is third-party text.
           # Passing it through env keeps it data rather than shell.
           SCX_TAG: ${{ steps.preflight.outputs.scx_tag }}
+          SCX_COMMIT_FULL: ${{ steps.preflight.outputs.scx_commit_full }}
         run: |
           chmod +x scripts/build-scx-schedulers.sh
           mkdir -p dist
@@ -140,6 +145,7 @@ jobs:
             -v "$PWD:/work" \
             -w /work \
             -e SCX_TAG="$SCX_TAG" \
+            -e SCX_COMMIT_FULL="$SCX_COMMIT_FULL" \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             scx-builder:latest \
