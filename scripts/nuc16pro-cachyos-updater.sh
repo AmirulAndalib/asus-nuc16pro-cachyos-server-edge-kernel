@@ -728,6 +728,12 @@ case "$(uname -r)" in
   *) flag "not running the custom servermax kernel" ;;
 esac
 note "uptime:$(uptime -p 2>/dev/null | sed 's/^up//' || true)"
+# Boot fallback (nuc16pro-boot-confirm): a release whose kernel did not come up, or a one-shot
+# boot still waiting for confirmation.
+st=/var/lib/nuc16pro-kernel-updater
+[ -s "$st/failed-tag" ] && flag "release $(cat "$st/failed-tag") failed to boot; staying on $(uname -r) until a newer release (rm $st/failed-tag to retry)"
+[ -s "$st/boot-pending" ] && note "kernel booted once, awaiting confirmation: $(cat "$st/boot-pending")"
+note "kernel.panic: $(cat /proc/sys/kernel/panic) s (0 means a panic hangs instead of rebooting)"
 # Both reported, neither flagged. The kdump reservation is RAM the box cannot use, which is
 # worth seeing on a machine whose tightest resource is memory, but keeping crash dumps on a
 # remotely administered server is an operator decision.
