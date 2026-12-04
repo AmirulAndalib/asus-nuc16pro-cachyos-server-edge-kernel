@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # install.sh <ci public key file> - set up the kernel build helper on the Oracle A1 host.
 # Run as root from this directory. Safe to re-run: it rebuilds the image (picking up the newest
-# clang, to stay in step with Dockerfile.builder) and replaces the container.
+# LLVM release, as Dockerfile.builder does) and replaces the container. Re-run it after each LLVM
+# release, or whenever the build warns "distcc off" with a clang version mismatch.
 #
 # What it creates:
 #   user kbci          no password, no shell: its key runs kbci-gate, and may open one tunnel,
@@ -52,7 +53,19 @@ EOF
 sshd -t
 systemctl reload ssh
 
-docker build --pull -t kbuild-helper:latest .
+# The newest LLVM release, resolved the way build-cachyos-server.yml resolves it for the builder,
+# with the sha256 GitHub recorded for the arm64 archive.
+command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq >/dev/null; }
+rel="$(curl -fsSL --retry 3 https://api.github.com/repos/llvm/llvm-project/releases/latest)"
+llvm_version="$(printf '%s' "$rel" | jq -r '.tag_name' | sed -n 's/^llvmorg-\([0-9]\+\.[0-9]\+\.[0-9]\+\)$/\1/p')"
+[ -n "$llvm_version" ] || { echo "could not resolve the newest LLVM release" >&2; exit 1; }
+llvm_sha256="$(printf '%s' "$rel" | jq -r --arg n "LLVM-${llvm_version}-Linux-ARM64.tar.zst" \
+  '.assets[] | select(.name == $n) | .digest' | sed -n 's/^sha256:\([0-9a-f]\{64\}\)$/\1/p')"
+[ -n "$llvm_sha256" ] || { echo "no sha256 for LLVM-${llvm_version}-Linux-ARM64.tar.zst" >&2; exit 1; }
+echo "LLVM ${llvm_version} (sha256 ${llvm_sha256})"
+
+docker build --pull --build-arg LLVM_VERSION="$llvm_version" --build-arg LLVM_SHA256="$llvm_sha256" \
+  -t kbuild-helper:latest .
 docker rm -f kbuild-helper >/dev/null 2>&1 || true
 # Its own network, so no other container on this host shares a bridge with distccd; the
 # loopback-published port reaches it from this network's gateway, the only address it allows.
