@@ -1377,3 +1377,49 @@ Two side findings:
 
 Logs: `.claude/max-2026-12-04/bench-logs/schedall-20261204-0949.log` and
 `schedcake-20261204-1147.log` (local, not tracked).
+
+## 23. le9uo's clean-file floor caused boot-time OOMs with free swap (2026-12-04)
+
+The 2026-12-02 decision to ship le9uo (patch 0600) with its own defaults came with a tripwire:
+watch the OOM killer after deploy and back the sysctls off if it fires. It fired.
+
+**What happened.** Two boots on le9uo kernels went global OOM within three minutes of boot,
+while the container fleet was starting, with almost all of swap free:
+
+| Boot | Kernel | Seconds after boot | Free swap | Inactive anon | `all_unreclaimable` |
+| ---- | ------ | ------------------ | --------- | ------------- | ------------------- |
+| 2026-12-04 05:06 | run 46979981439 | 89 | 29.1 GB | 17.4 GB | no, then yes |
+| 2026-12-04 17:43 | `.251` | 178 | 26.7 GB | 15.8 GB | yes |
+
+The OOM killer took 30 processes of the GNOME session in 0.2 s on the second boot. Across the
+11 boots before le9uo the only OOM was a real exhaustion (a 13.8 GB container, 216 kB of swap
+left). 2 of the 4 le9uo boots hit this one.
+
+**Why.** le9uo's `vm.clean_min_ratio` is a hard floor on clean file pages, 15% of RAM by
+default. Both times the clean file pages sat exactly on it:
+
+- 17:43 boot: 1,186,850 clean file pages against a floor of 15% x 7,914,196 = 1,187,129.
+- 05:06 boot: 1,186,356 pages, also under the floor.
+
+Below the floor le9uo refuses to reclaim file pages and, under MGLRU, makes anon the only type
+reclaim may scan. Why anon reclaim then made no progress was not traced; the likely reason is
+that anon the containers had just faulted in still sat in MGLRU's youngest generations, which
+cannot be evicted before aging. Either way the node was declared unreclaimable while file pages
+the floor protected could have been dropped. The patch's own documentation names this risk: a high `clean_min_ratio` "may
+result in a early out-of-memory condition due to the inability to reclaim the protected amount
+of clean file pages when other types of pages cannot be reclaimed".
+
+`vm.clean_low_ratio` is no safe substitute here. Its "unless we threaten to OOM" escape exists
+only in the classic LRU path. Under MGLRU le9uo forces anon for it the same way, and
+`isolate_folios()` in 7.3 only switches type when the first one scanned nothing
+(`mm/vmscan.c`: "If scanned > 0 and isolated == 0, avoid falling back to the other type").
+
+**Change.** `vm.clean_min_ratio=0` and `vm.clean_low_ratio=0` in `sysctl.d`, and
+`CONFIG_CLEAN_MIN_RATIO=0` in the fragment so the kernel default matches before that file is
+applied. le9uo stays, with its anon floor (`vm.anon_min_ratio=15`), which only acts when anon
+falls under 4.6 GB; the box runs around 20 GB. The health check now flags either clean knob above
+0. If the anon floor ever misbehaves the same way, `vm.workingset_protection=0` turns le9uo off
+and restores exactly the reclaim of the 11 clean boots.
+
+**Status.** Fixed by mechanism, not yet by observation: two OOMs in four boots cannot be cleared
+by one clean boot. The proof is the global-OOM count over the next daily reboots.
