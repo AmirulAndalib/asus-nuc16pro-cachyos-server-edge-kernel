@@ -49,7 +49,7 @@ CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
 | 0300 | accept() wakes waiters in LIFO order | Hot listener thread stays cache-warm |
 | 0301 | rwsem: spin longer before sleeping | Fewer sleeps on short mmap_lock holds |
 | 0500 | dm-crypt: no workqueues for crypto ops by default | Lower latency on the LUKS root (bypass measured 3/3 earlier) |
-| 0600 | le9uo working-set protection | Keeps hot anon and clean file pages under memory pressure; tuned by the `vm.workingset_protection` sysctls |
+| 0600 | le9uo working-set protection | Keeps anon pages from being swapped once they are under 15% of RAM (`vm.anon_min_ratio`); its clean-file floor is off, because at 15% it caused boot-time OOMs ([finding 23](../docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04)) |
 | 0700 | MGLRU frequency-guided promotion v4 | Better hot/cold aging on refault-heavy load |
 | 0800 | block dev tree (bfq/mq-deadline lock work) | Less block-layer lock contention |
 | 0801 | cpuidle: teo governor by default | Better idle-state picks for timer-driven server load |
