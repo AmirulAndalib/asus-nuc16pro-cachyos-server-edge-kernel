@@ -46,7 +46,7 @@ env:
   # checksums file. Bump both together or the verification step fails loudly, which is the
   # intent: a version bump should be a deliberate, verified change.
   ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
-  ZIZMOR_VERSION: '1.33.1'
+  # zizmor's pin lives in .github/lint/requirements.txt, where Dependabot's pip updater sees it.
 
 jobs:
   actionlint:
@@ -128,7 +128,7 @@ jobs:
       - name: Install zizmor (pinned)
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet --disable-pip-version-check "zizmor==${ZIZMOR_VERSION}"
+          python3 -m pip install --quiet --disable-pip-version-check -r .github/lint/requirements.txt
           zizmor --version
 
       - name: Run zizmor

@@ -13,8 +13,10 @@ updates:
     # Every action in this repo is pinned to a commit SHA with the tag in a trailing comment.
     # Dependabot understands that form and rewrites both, which is the only reason SHA
     # pinning is maintainable here.
+    # "build" plus include: scope gives "build(deps): ...". A prefix of "build(deps)" with the
+    # scope added on top produced "build(deps)(deps): ..." in every title.
     commit-message:
-      prefix: build(deps)
+      prefix: build
       include: scope
     # One PR per week for all action bumps instead of one PR per action. The workflows
     # change together anyway, and a single grouped PR is one CI run and one review rather
@@ -33,3 +35,49 @@ updates:
           - '*'
         update-types:
           - major
+
+  # Dependabot reads only the default branch unless told otherwise, so the workflow that exists
+  # only on beta/cachyos (build-cachyos-pacman.yml) was never checked. Shared workflows get the
+  # same bump on both branches, which merges cleanly when master is next merged into beta.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: beta/cachyos
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Pacific/Auckland
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      github-actions:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+      github-actions-major:
+        patterns:
+          - '*'
+        update-types:
+          - major
+
+  # zizmor, the Actions security linter in lint-ci.yml. Its version used to sit in the workflow's
+  # env block, which no Dependabot ecosystem reads, so new releases were only noticed by hand.
+  - package-ecosystem: pip
+    directory: /.github/lint
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Pacific/Auckland
+    open-pull-requests-limit: 2
+    labels:
+      - dependencies
+    commit-message:
+      prefix: build
+      include: scope
