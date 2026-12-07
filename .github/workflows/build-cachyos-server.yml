@@ -524,9 +524,14 @@ jobs:
       # Only master publishes. The box's updater installs nothing whose attestation names a
       # different ref, so a release built on another branch could never be installed; a run
       # dispatched on a branch still builds and uploads the artifact, as a test.
+      # The publish input is read only on workflow_dispatch. A schedule event has no inputs, so
+      # inputs.publish is null there, and GitHub compares null with false by casting both to 0:
+      # `inputs.publish != false` is FALSE on every scheduled run. Written that way (d2f6e08 to
+      # this fix), the 2026-12-06 scheduled 7.3.8 build compiled for 2.5 h and published nothing,
+      # and the release waited for the drift check's dispatch. Same guard as version-drift-check.
       - name: Create GitHub Release
         id: release
-        if: steps.preflight.outputs.skip != 'true' && inputs.publish != false && github.ref == 'refs/heads/master'
+        if: steps.preflight.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish) && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -633,7 +638,7 @@ jobs:
         #   gh attestation verify <file> --repo <owner>/<repo>
         # which matters here because the updater pulls these .debs onto a machine that is
         # internet-exposed. Uses the job's OIDC identity - no secret to manage.
-        if: steps.preflight.outputs.skip != 'true' && inputs.publish != false && github.ref == 'refs/heads/master'
+        if: steps.preflight.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish) && github.ref == 'refs/heads/master'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: |

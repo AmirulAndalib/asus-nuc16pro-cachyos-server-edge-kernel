@@ -192,6 +192,21 @@ PY
   else fail "a workflow_run trigger names a workflow that does not exist (it would silently never fire)"; fi
 fi
 
+# ---------------------------------------------------------------- 10. boolean inputs off dispatch
+# On a schedule or workflow_run event `inputs` is empty, so inputs.X is null, and GitHub casts
+# null and false both to 0: `inputs.publish != false` is FALSE on every scheduled run. That
+# silently stopped scheduled kernel builds from publishing (2026-12-02 to 2026-12-08). Guard on
+# the event instead: `(github.event_name != 'workflow_dispatch' || inputs.X)`.
+hdr "boolean inputs on scheduled runs"
+boolcmp="$(grep -nE 'inputs\.[A-Za-z_]+ *(!=|==) *(true|false)\b' .github/workflows/*.yml \
+           | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+if [ -z "$boolcmp" ]; then
+  pass "no workflow compares an input to a boolean literal"
+else
+  fail "input compared to true/false (null on schedule and workflow_run, cast to 0):"
+  printf '%s\n' "$boolcmp" | sed 's/^/        /'
+fi
+
 # ---------------------------------------------------------------- 10. markdown links
 hdr "markdown links and anchors"
 if command -v python3 >/dev/null 2>&1; then
