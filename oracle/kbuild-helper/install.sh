@@ -53,15 +53,16 @@ EOF
 sshd -t
 systemctl reload ssh
 
-# The newest LLVM release, resolved the way build-cachyos-server.yml resolves it for the builder,
-# with the sha256 GitHub recorded for the arm64 archive.
+# The newest LLVM release, picked by the same filter build-cachyos-server.yml uses for the
+# builder (so run this from a full checkout), with the sha256 GitHub recorded for the arm64 archive.
 command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq >/dev/null; }
-rel="$(curl -fsSL --retry 3 https://api.github.com/repos/llvm/llvm-project/releases/latest)"
-llvm_version="$(printf '%s' "$rel" | jq -r '.tag_name' | sed -n 's/^llvmorg-\([0-9]\+\.[0-9]\+\.[0-9]\+\)$/\1/p')"
-[ -n "$llvm_version" ] || { echo "could not resolve the newest LLVM release" >&2; exit 1; }
-llvm_sha256="$(printf '%s' "$rel" | jq -r --arg n "LLVM-${llvm_version}-Linux-ARM64.tar.zst" \
-  '.assets[] | select(.name == $n) | .digest' | sed -n 's/^sha256:\([0-9a-f]\{64\}\)$/\1/p')"
-[ -n "$llvm_sha256" ] || { echo "no sha256 for LLVM-${llvm_version}-Linux-ARM64.tar.zst" >&2; exit 1; }
+pick=../../scripts/newest-llvm-release.jq
+[ -r "$pick" ] || { echo "missing $pick: run install.sh from a full checkout of the repo" >&2; exit 1; }
+llvm_version="" llvm_sha256=""
+read -r llvm_version llvm_sha256 < <(curl -fsSL --retry 3 \
+  'https://api.github.com/repos/llvm/llvm-project/releases?per_page=40' |
+  jq -r --arg arch ARM64 -f "$pick") || true
+[ -n "$llvm_sha256" ] || { echo "no LLVM release with a Linux-ARM64 archive and digest" >&2; exit 1; }
 echo "LLVM ${llvm_version} (sha256 ${llvm_sha256})"
 
 docker build --pull --build-arg LLVM_VERSION="$llvm_version" --build-arg LLVM_SHA256="$llvm_sha256" \
