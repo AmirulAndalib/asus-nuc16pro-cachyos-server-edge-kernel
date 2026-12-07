@@ -17,7 +17,12 @@ ENV TZ=Pacific/Auckland
 # clang-22/llvm-22 compile the BPF side (BPF_CLANG in build-scx-schedulers.sh): upstream scx
 # CI builds and tests with LLVM 22, and the archive's default clang 21 miscompiled an arena
 # store in scx_p2dq that the verifier then rejected (2026-12-04).
-RUN apt-get update && \
+#
+# APT_REFRESH (the date, from the workflow) only changes this layer's cache key: without it the
+# GitHub Actions layer cache served one apt snapshot to every build indefinitely.
+ARG APT_REFRESH=unset
+RUN echo "apt refresh: ${APT_REFRESH}" && \
+    apt-get update && \
     apt-get install -y \
       git curl ca-certificates build-essential pkg-config \
       clang llvm clang-22 llvm-22 libelf-dev zlib1g-dev libzstd-dev libseccomp-dev \

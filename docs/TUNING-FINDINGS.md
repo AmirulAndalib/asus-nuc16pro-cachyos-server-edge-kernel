@@ -23,6 +23,9 @@ Back to the [README](../README.md).
 | [18](#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13) | Deep audit: zswap shrinker, `-O3`, the thermal ceiling, self-update |
 | [19](#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | `-march=pantherlake` trimmed to this SKU; every kernel warning triaged, no source patch justified; firmware and microcode brought to upstream and automated; the 17 h OOM |
 | [20](#20-why-the-box-is-set-up-the-way-it-is-moved-from-the-readme-2026-11-30) | The reasoning behind the scheduler ordering, CPU frequency policy, power limits, bond mode, boot workarounds and media packages, moved here from the README |
+| [21](#21-best-of-the-kernel-forks-2026-12-02) | Best of the kernel forks: what was taken from each and what was left out |
+| [22](#22-the-scheduler-moves-from-scx_flash-to-scx_cosmos-2026-12-04) | The scheduler moves from scx_flash to scx_cosmos; every maintained scheduler measured against it |
+| [23](#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04) | le9uo's clean-file floor caused boot-time OOMs with free swap |
 
 ---
 
@@ -952,11 +955,9 @@ rather than lost.
 
 ### sched_ext: boot ordering and the early ENOMEM
 
-`scx_flash` is the primary scheduler: an EDF scheduler with per-task latency weights that
-favours tasks that yield early and deprioritises batch work that burns its full slice, which
-suits Plex transcodes running beside interactive streaming and heavy networking. `scx_lavd` is
-topology-aware for P/E/LP-E, but has a documented E-core over-prioritisation issue on the
-sibling Lunar Lake, so it stays last in the fallback chain.
+`scx_cosmos` is the primary scheduler, run by `scx_loader` in Server mode; section 22 has the
+measurements that moved it there from `scx_flash`, which upstream has since retired. `scx_lavd`
+is topology-aware for P/E/LP-E but stays last in the direct unit's fallback chain.
 
 sched_ext runs `ops.cgroup_init()` once for every existing cgroup at attach time. Attaching in
 the middle of the container start storm meant about 175 cgroups in one batch under boot slab
@@ -965,7 +966,8 @@ unit is ordered `After=basic.target` and `Before=docker.service`: it attaches wh
 handful of cgroups exist, and each container's cgroup is initialised as it starts. A residual
 early failure still happens and is harmless. Measured on 2026-11-13: three `-ENOMEM` failures
 between 10.6 s and 11.5 s, the scheduler attached at 11.8 s, and `docker.service` started at
-17.4 s, so every container was scheduled by `scx_flash` from the start. `scx_loader` relaunches
+17.4 s, so every container was scheduled by the sched_ext scheduler (then `scx_flash`) from
+the start. `scx_loader` relaunches
 the scheduler until it attaches and shows `NRestarts=0`, because the daemon itself never dies.
 Where it is absent, the direct unit's start script uses a bounded `try_primary` retry, then the
 fallback chain, and confirms each candidate really attached (`/sys/kernel/sched_ext/root/ops`)
@@ -993,9 +995,10 @@ not a fan setting.
 
 ### I/O scheduler autoload
 
-ADIOS is built as a module and, unlike BFQ, has no `<name>-iosched` autoload alias. Without
-`modules-load.d` loading it at boot, the udev rule that selects it silently does nothing and
-SSDs and NVMe fall back to `mq-deadline` or `none`.
+ADIOS is built into the kernel (`CONFIG_MQ_IOSCHED_ADIOS=y`; `modinfo adios` reports
+`(builtin)`), and a udev rule selects it for SSDs and NVMe. When it was a module it had no
+`<name>-iosched` autoload alias, so the rule silently did nothing unless `modules-load.d` loaded
+it first; that entry stays as a safety net for a kernel that builds it as a module again.
 
 ### Boot on a headless machine
 
@@ -1004,8 +1007,11 @@ handoff on this box it blocked `multi-user.target` indefinitely, which starved e
 ordered after it, the tuning oneshots included. A drop-in replaces it with a no-op, and
 `splash` is removed from the kernel command line for the same reason. On the same command line,
 `tsc=reliable` skips the clocksource watchdog on a TSC that is constant, nonstop and of known
-frequency, and `nmi_watchdog=0` frees the per-core performance counter the hard-lockup detector
-holds (soft and hard lockup detection through `kernel.watchdog` stay on). `zswap.zpool=z3fold`
+frequency, and `nmi_watchdog=0` frees the per-core performance counter by turning off the
+perf-based hard-lockup detector, the only one this kernel builds (`CONFIG_HARDLOCKUP_DETECTOR_PERF`);
+soft-lockup detection stays on. `panic=10` (2026-12-04) reboots 10 s after a panic, which with
+the updater's one-shot boot of a new kernel is what lets a kernel that panics fall back to the
+previous one. `zswap.zpool=z3fold`
 was dropped when z3fold was removed upstream; zswap uses zsmalloc by default.
 
 ### The bond
@@ -1066,7 +1072,8 @@ change (2026-12-02 04:27: TCP retransmits 0.65% of segments, 0 OOM kills, THP fa
 
 ### What changed
 
-- 38 extra patches, applied by a new loop: fuzz 0 or skip, never fail. If the patched kernel then
+- 38 extra patches (37 since BORE was dropped, section 22), applied by a new loop: fuzz 0 or
+  skip, never fail. If the patched kernel then
   fails to compile, the build reverses them, drops Polly and builds CachyOS's own tree, so a
   security update always ships. `BUILD_MANIFEST` and the release notes list what was applied,
   skipped, and whether the build fell back.

@@ -47,21 +47,21 @@ CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
 | 0104 | swap: keep the swap-in pressure window open | Fix for the readahead window under pressure |
 | 0105-0107 | zswap: separate (de)compression contexts, stack requests | Less lock contention on the zswap path |
 | 0300 | accept() wakes waiters in LIFO order | Hot listener thread stays cache-warm |
-| 0301 | rwsem: spin longer before sleeping | Fewer sleeps on short mmap_lock holds |
-| 0500 | dm-crypt: no workqueues for crypto ops by default | Lower latency on the LUKS root (bypass measured 3/3 earlier) |
+| 0301 | rwsem: owner spinning drops the PAUSE (`cpu_relax`) for its first 1000 iterations | Hands over faster on short holds; it spins tighter, not longer |
+| 0500 | dm-crypt: no workqueues for crypto ops by default | Redundant on this box: `crypttab` already sets `no-read-workqueue,no-write-workqueue` on all three LUKS devices (finding 10). Kept as the default for a device added without them |
 | 0600 | le9uo working-set protection | Keeps anon pages from being swapped once they are under 15% of RAM (`vm.anon_min_ratio`); its clean-file floor is off, because at 15% it caused boot-time OOMs ([finding 23](../docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04)) |
 | 0700 | MGLRU frequency-guided promotion v4 | Better hot/cold aging on refault-heavy load |
 | 0800 | block dev tree (bfq/mq-deadline lock work) | Less block-layer lock contention |
 | 0801 | cpuidle: teo governor by default | Better idle-state picks for timer-driven server load |
 | 0802 | futex WAIT_MULTIPLE | Used by Wine/Proton; unused code costs nothing |
-| 0803 | zstd 1.6.0 in the kernel | Faster in-kernel zstd (compressed modules and firmware, zram/zswap if enabled) |
-| 0805 | POC idle-CPU selector | Faster idle CPU search in the fair class |
+| 0803 | zstd 1.6.0 in the kernel | Faster in-kernel zstd: zswap's compressor here, plus compressed modules and firmware |
+| 0805 | POC idle-CPU selector | Faster idle CPU search in the fair class; switches itself off while a sched_ext scheduler is attached |
 | 0806 | Cambyses context-aware migration balancer | Fewer cache-cold migrations in the fair class |
 | 0900 | PCI PME poll interval 4 s | Fewer wakeups |
-| 0901 | TCP wmem share up to 16 MB | More in flight per socket on fast links |
+| 0901 | TCP wmem share up to 16 MB | Inert on this box: it raises only the boot default of `tcp_wmem`'s maximum, and `sysctl.d` sets `net.ipv4.tcp_wmem = 4096 65536 134217728` |
 | 0902 | probe ATA before graphics | Shorter boot |
-| 1000 | cheaper newidle balance cutoff | Less idle-balance overhead |
-| 1001 | sched_yield rate limit | Stops yield-spinning tasks hammering the runqueue |
+| 1000 | cheaper newidle balance cutoff | Less idle-balance overhead in the fair class |
+| 1001 | sched_yield rate limit: one real yield per CPU per jiffy (10 ms at HZ=100), applies under sched_ext too | Stops yield-spinning tasks hammering the runqueue |
 | 1002 | lazy per-CPU RSS counters | Removes a shared cache line from every page fault |
 | 1200 | quiet the TDX "not supported" error | Panther Lake client has no TDX host; removes a boot error line |
 | 1300-1302 | kernfs, prctl and mbcache allocation cuts | Fewer allocations on cgroup/sysfs writes and ext4 xattrs (Docker) |
@@ -73,6 +73,10 @@ CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
 | 1308 | `_SK_MEM_PACKETS` 1024 | Fewer socket memory accounting calls |
 | 1309 | `MEMCG_CHARGE_BATCH` 127 | Fewer memcg charge round trips for containers |
 | 1310 | socket memory reclaim threshold | Stops reclaim/re-charge churn on busy sockets |
+
+The fair-class patches (0805, 0806, 1000, 1303, 1304) only act while no sched_ext scheduler is
+attached: early boot before `scx_loader` starts, and if every scheduler fails to load. With
+scx_cosmos running they are idle code.
 
 ## Updating a patch
 

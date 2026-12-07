@@ -234,7 +234,18 @@ jobs:
         if: steps.preflight.outputs.skip != 'true'
         # Plain docker build (no Buildx/GHA layer cache) - Docker's own layer
         # cache on the persistent Oracle runner is sufficient for incremental rebuilds.
-        run: docker build --pull -t cachyos-builder:latest -f Dockerfile.builder .
+        # The newest LLVM release, as in build-cachyos-server.yml, but the arm64 archive.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          read -r version sha256 < <(gh api 'repos/llvm/llvm-project/releases?per_page=40' |
+            jq -r --arg arch ARM64 -f scripts/newest-llvm-release.jq) || true
+          [ -n "${sha256:-}" ] || { echo "error: no LLVM release with a Linux-ARM64 archive and digest"; exit 1; }
+          echo "LLVM ${version} (sha256 ${sha256})"
+          docker build --pull -t cachyos-builder:latest -f Dockerfile.builder \
+            --build-arg LLVM_VERSION="$version" --build-arg LLVM_SHA256="$sha256" \
+            --build-arg APT_REFRESH="$(date -u +%Y-%m-%d)" .
 
       - name: Build kernel
         if: steps.preflight.outputs.skip != 'true'
