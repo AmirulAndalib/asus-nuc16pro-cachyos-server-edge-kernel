@@ -51,7 +51,8 @@ list.
 
 ## Install or update
 
-On the Oracle host, as root, from this directory:
+On the Oracle host, as root, from this directory of a full checkout (`install.sh` picks the LLVM
+release with `../../scripts/newest-llvm-release.jq`, the filter the workflow uses):
 
 ```
 bash install.sh /path/to/kbci_ed25519.pub
