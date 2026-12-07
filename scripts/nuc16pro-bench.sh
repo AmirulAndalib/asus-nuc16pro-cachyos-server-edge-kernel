@@ -54,6 +54,7 @@ ROUNDS="${ROUNDS:-${PAIRS:-5}}"
 NOISE_PCT="${NOISE_PCT:-5}"
 DUR="${DUR:-12}"
 LAT_URL="${LAT_URL:-http://127.0.0.1/}"   # bench_httplat target: any local HTTP endpoint
+LAT_N="${LAT_N:-400}"                      # requests per bench_httplat sample
 DRY="${DRY:-0}"
 SHIPPED_OPS=cosmos   # root/ops prefix of the scheduler profile_servermax configures
 WORKDIR="$(mktemp -d /tmp/nuc16pro-bench.XXXXXX)"
@@ -283,11 +284,23 @@ bench_net() {    # loopback TCP: exercises the stack, NOT the NIC or the bond
   pkill -f 'iperf3 -s -1 -p 5399' 2>/dev/null || true
 }
 
-bench_httplat() { # request latency, p50 in us: 400 loopback requests to the box's reverse
+bench_httplat() { # request latency, p50 in us: LAT_N loopback requests to the box's reverse
                   # proxy. Lower is better. Measures the stack plus proxy, not an application.
+  httplat_q 50
+}
+bench_httplat99() { httplat_q 99; }   # the same, p99
+bench_httplat_busy() { # p99 while every core runs a 70% CPU load: the busy-hour tail, where
+                       # schedulers differ most. The load stops before the number is printed.
+  stress-ng --cpu "$(nproc)" --cpu-load 70 --timeout 300s >/dev/null 2>&1 &
+  local load=$!
+  sleep 2
+  httplat_q 99
+  kill "$load" 2>/dev/null; wait "$load" 2>/dev/null || true
+}
+httplat_q() { # httplat_q <percentile>: that percentile of LAT_N request times, in us
   local i
-  for i in $(seq 1 400); do curl -s -o /dev/null -m 2 -w '%{time_total}\n' "$LAT_URL"; done \
-    | sort -n | awk '{v[NR]=$1} END{if(NR) printf "%d", v[int((NR+1)/2)]*1000000}'
+  for i in $(seq 1 "$LAT_N"); do curl -s -o /dev/null -m 2 -w '%{time_total}\n' "$LAT_URL"; done \
+    | sort -n | awk -v q="$1" '{v[NR]=$1} END{if(!NR) exit; i=int(NR*q/100+0.5); if(i<1) i=1; if(i>NR) i=NR; printf "%d", v[i]*1000000}'
 }
 bench_wakelat() { # SCHED_OTHER wakeup latency, p99 in ns, from a 1 ms timer sleep. Lower is better.
   timeout $((DUR + 20)) stress-ng --cyclic 1 --cyclic-policy other --cyclic-sleep 1000000 \
@@ -370,7 +383,10 @@ run_bench() { # run_bench <name> <fn> <higher_better>
 main() {
   exec 2>&1   # one stream, so a warning can never be lost to a separately redirected stderr
   # Set before the header so it reports the rounds that actually run.
-  case "${1:-}" in schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;; esac
+  case "${1:-}" in
+    schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;;
+    schedlat)  ROUNDS="${SCHEDLAT_ROUNDS:-9}"; LAT_N="${SCHEDLAT_N:-1000}" ;;
+  esac
   echo "==================================================================="
   echo "nuc16pro-bench   host=$(hostname)   kernel=$(uname -r)"
   echo "date=$(date -u +%FT%TZ)   load=$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -437,13 +453,28 @@ main() {
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench cpu bench_cpu 1 ;;
+    schedlat) # latency confirmation (2026-12-08). schedall's 5 rounds of 400 requests were too
+              # noisy to rank the sched_ext schedulers on request latency; this gives every one
+              # that loads here 9 rotated rounds of 1000 requests, a busy-hour tail and timer
+              # wakeups. The rule is fixed before the run and printed into the log.
+              echo "PRE-REGISTERED RULE: cosmos is confirmed best on latency only if no arm beats it"
+              echo "on any of the 4 metrics past the noise floor. An arm that does gets a head-to-head"
+              echo "rerun with the throughput metrics before anything changes."
+              echo
+              PROFILES="servermax lavd bpfland cake pandemonium p2dq fair"
+              BASE_PROFILE="servermax"
+              CAND_PROFILE="lavd bpfland cake pandemonium p2dq fair"
+              run_bench httplat bench_httplat 0
+              run_bench httplat-p99 bench_httplat99 0
+              run_bench httplat-busy-p99 bench_httplat_busy 0
+              run_bench wakelat bench_wakelat 0 ;;
     disk)     run_bench disk bench_disk 1 ;;
     all)      run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"
