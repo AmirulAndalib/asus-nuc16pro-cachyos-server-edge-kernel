@@ -376,6 +376,19 @@ run_bench() { # run_bench <name> <fn> <higher_better>
       else if(d>0)      printf "%s WINS, ship if reproducible\n", toupper(cp);
       else              printf "REGRESSION, keep %s\n", bp;
   }'
+  # Paired view. Line i of every results file is round i, and each round runs every arm
+  # back to back, so comparing the two arms round by round removes the drift between
+  # rounds that inflates the spread-based floor above. The one-sided sign test asks how
+  # likely that many wins would be if the two arms were the same (2026-12-08: bpfland beat
+  # cosmos on the busy-hour tail in 9 of 9 rounds while the floor above called it NOISE).
+  paste "$RESULTS/$name.$BASE_PROFILE" "$RESULTS/$name.$cand" | awk -v hb="$hb" -v bp="$BASE_PROFILE" -v cp="$cand" '
+    { n++; if ((hb == 1 && $2 > $1) || (hb == 0 && $2 < $1)) w++ }
+    END {
+      if (!n) exit
+      p = 0; c = 1
+      for (k = 0; k <= n; k++) { if (k >= w) p += c; c = c * (n - k) / (k + 1) }
+      p /= 2 ^ n
+      printf "  PAIRED  %s better than %s in %d/%d rounds (sign test p=%.3f)\n", cp, bp, w, n, p }'
   done
   echo
 }
@@ -385,7 +398,7 @@ main() {
   # Set before the header so it reports the rounds that actually run.
   case "${1:-}" in
     schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;;
-    schedlat)  ROUNDS="${SCHEDLAT_ROUNDS:-9}"; LAT_N="${SCHEDLAT_N:-1000}" ;;
+    schedlat|schedh2h) ROUNDS="${SCHEDLAT_ROUNDS:-9}"; LAT_N="${SCHEDLAT_N:-1000}" ;;
   esac
   echo "==================================================================="
   echo "nuc16pro-bench   host=$(hostname)   kernel=$(uname -r)"
@@ -468,13 +481,31 @@ main() {
               run_bench httplat-p99 bench_httplat99 0
               run_bench httplat-busy-p99 bench_httplat_busy 0
               run_bench wakelat bench_wakelat 0 ;;
+    schedh2h) # head-to-head after schedlat (2026-12-08): bpfland and cake beat cosmos on the
+              # busy-hour tail in 9 of 9 paired rounds, cosmos beat both on p50 in 9 of 9.
+              echo "PRE-REGISTERED RULE (paired, round by round): an arm WINS a metric when it beats"
+              echo "cosmos in at least 8 of 9 rounds (sign test p<=0.02) and LOSES it when cosmos"
+              echo "beats it in at least 8 of 9. An arm that wins the busy-hour tail again and loses"
+              echo "nothing is the better scheduler here. One that wins and also loses is a trade-off"
+              echo "for the owner to decide with these numbers. No win on the tail: cosmos stays."
+              echo
+              PROFILES="servermax bpfland cake"; BASE_PROFILE="servermax"; CAND_PROFILE="bpfland cake"
+              run_bench httplat bench_httplat 0
+              run_bench httplat-p99 bench_httplat99 0
+              run_bench httplat-busy-p99 bench_httplat_busy 0
+              run_bench wakelat bench_wakelat 0
+              run_bench ctxswitch bench_switch 1
+              run_bench net bench_net 1
+              run_bench fork bench_fork 1
+              run_bench disk bench_disk 1
+              run_bench cpu bench_cpu 1 ;;
     disk)     run_bench disk bench_disk 1 ;;
     all)      run_bench cpu bench_cpu 1
               run_bench ctxswitch bench_switch 1
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|schedh2h|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"
