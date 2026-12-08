@@ -27,5 +27,10 @@ for f in "${files[@]}"; do
   [ -f "$f" ] || { echo "kernel-inputs-hash: missing $f" >&2; exit 1; }
 done
 
-sums="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort | while IFS= read -r f; do sha256sum -- "$f"; done)"
+# Each line is written here as "<sha256>  <path>", the GNU sha256sum text format, rather than
+# taken from sha256sum's own output: Git for Windows' sha256sum prints "<sha256> *<path>", which
+# would give a different hash for the same tree.
+sums="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort | while IFS= read -r f; do
+  printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$f"
+done)"
 printf '%s\n' "$sums" | sha256sum | cut -d' ' -f1
