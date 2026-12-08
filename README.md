@@ -263,7 +263,7 @@ scheduler:
 
 ```bash
 scxctl get                                           # what scx_loader runs now
-scxctl start --sched cosmos --mode server            # switch through scx_loader (until the next boot)
+scxctl start --sched cosmos --mode server            # switch until scx_loader restarts (next boot)
 systemctl stop scx_loader.service                    # or nuc16pro-scx-server.service, then run one by hand:
 sudo scx_cosmos
 sudo scx_lavd                                        # topology-aware, last resort
