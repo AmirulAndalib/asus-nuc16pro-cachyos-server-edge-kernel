@@ -667,8 +667,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Attest build provenance
-        # Runs AFTER the release on purpose: attestation is additive, and a Sigstore
-        # outage here must not discard a kernel that already built and published.
+        # Runs after the release is created; the next step checks the result and withdraws a
+        # release the box could not install (it requires this attestation).
         # Signed, verifiable provenance for every published asset: what built it, from which
         # commit, in which run. Consumers verify with
         #   gh attestation verify <file> --repo <owner>/<repo>
@@ -680,3 +680,36 @@ jobs:
           subject-path: |
             dist/*.deb
             dist/nuc16pro-kernel-updater.sh
+
+      # The box installs nothing that fails this exact check (verify_provenance in the updater:
+      # same signer workflow, same ref), so a release whose attestation is missing or bad can
+      # never be installed. Left in place it also reads as "built" to the pre-flight, and the
+      # version would not be rebuilt until CachyOS moved on. Checking here and withdrawing such a
+      # release turns that into one red run: the next nightly build, or the drift check's next
+      # cron dispatch, builds it again. Retries cover the delay before a new attestation shows up.
+      - name: Verify provenance as the box will, withdraw the release if it fails
+        if: always() && steps.release.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bad=()
+          for f in dist/*.deb dist/nuc16pro-kernel-updater.sh; do
+            n=0
+            until gh attestation verify "$f" --repo "$REPO" \
+                  --signer-workflow "$REPO/.github/workflows/build-cachyos-server.yml" \
+                  --source-ref refs/heads/master >/dev/null; do
+              n=$((n + 1))
+              if [ "$n" -ge 5 ]; then bad+=("$(basename "$f")"); break; fi
+              echo "attestation for $(basename "$f") not verifiable yet, retry $n of 4 in 30s"
+              sleep 30
+            done
+          done
+          if [ "${#bad[@]}" -gt 0 ]; then
+            echo "::error title=Release withdrawn::$TAG deleted: no verifiable attestation for ${bad[*]}. The box would refuse it; the next build replaces it."
+            gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes
+            exit 1
+          fi
+          echo "provenance verified for every asset the box installs"

@@ -236,8 +236,9 @@ The timer runs it daily at 04:00. Each run:
   `nuc16pro-boot-confirm.timer`, 3 minutes into the next boot, makes the new kernel the default
   once it is running with sshd up. A kernel that panics reboots (`panic=10`) into the old
   default; its release goes into `failed-tag` and is not tried again until a newer one appears.
-  A hang that never panics still needs a power cycle (the box has no hardware watchdog), after
-  which it also comes up on the old default.
+  A hang after systemd starts resets the board through the hardware watchdog (`wdat_wdt` from
+  the ACPI WDAT table, fed by systemd, 2 minute timeout) and also comes up on the old default.
+  A hang earlier in boot still needs a power cycle.
 - Installs the health check (`nuc16pro-healthcheck.timer`, 5 minutes after boot and daily).
 - Keeps 60 run logs and 30 GRUB backups, and reboots only when it installed a new kernel.
 

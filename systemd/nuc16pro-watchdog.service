@@ -1,0 +1,20 @@
+# /etc/systemd/system/nuc16pro-watchdog.service
+# Loads the board's hardware watchdog (wdat_wdt, from the ACPI WDAT table) early in boot so
+# systemd can arm it (RuntimeWatchdogSec in system.conf.d/nuc16pro-watchdog.conf).
+# Not a modules-load.d entry: Ubuntu's kernel packages ship /lib/modprobe.d/blacklist_linux_*.conf,
+# which deny-lists every watchdog driver, and systemd-modules-load honours that list ("Module
+# 'wdat_wdt' is deny-listed (by kmod)"). An explicit modprobe by name does not, so this does.
+[Unit]
+Description=Load the ACPI WDAT hardware watchdog - ASUS NUC 16 Pro
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target
+ConditionPathExists=/sys/firmware/acpi/tables/WDAT
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe wdat_wdt
+
+[Install]
+WantedBy=sysinit.target
