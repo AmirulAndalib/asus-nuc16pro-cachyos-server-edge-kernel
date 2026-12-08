@@ -1590,8 +1590,9 @@ Rollback:
 - **On one box:** set `default_sched = "scx_cosmos"` in `/etc/scx_loader/config.toml`, drop the
   `[scheds.scx_bpfland]` table and restart `scx_loader`. The updater rewrites the file on its
   next run.
-- **Lasting:** change `SCX_CFG` and the direct chain in `nuc16pro-kernel-updater.sh.in` (and
-  `scx-servermax-start.sh` on beta) back to cosmos and publish a build. Each box picks it up
+- **Lasting:** change `SCX_CFG` and the direct chain back to cosmos and publish a build. On
+  master both are in `nuc16pro-kernel-updater.sh.in`. On beta they are in
+  `nuc16pro-cachyos-updater.sh.in` and `scx-servermax-start.sh`. Each box picks it up
   over two updater runs: one installs the new updater, the next writes the config.
 
 Logs: `.claude/max-2026-12-08/bench-logs/cosmostune-20261208.log`, `bpfltune-20261208.log`.
