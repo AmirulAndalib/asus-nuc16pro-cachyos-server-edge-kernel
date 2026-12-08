@@ -1478,3 +1478,40 @@ load, where cosmos is fastest. cake does not win the busy tail at 8 of 9, so it 
 to bpfland is the owner's call, worth revisiting if the box starts spending real time CPU-bound.
 
 Logs: `.claude/max-2026-12-08/bench-logs/` (local, not in git).
+
+## 25. Can cosmos's own flags close the gap to bpfland? (2026-12-08)
+
+The goal after section 24 was one scheduler that wins every metric. The cheapest try was cosmos
+with flags that target what bpfland does better, before any patching. `nuc16pro-bench.sh
+cosmostune`: bare cosmos against five flag sets, with bpfland as a reference, all nine metrics,
+9 rotated rounds. Every flagged arm was checked to be running with exactly its flags. Rule logged
+before the first round: a variant ships only if it beats bare cosmos on HTTP p99 under load in at
+least 8 of 9 rounds and bare cosmos beats it in at least 8 of 9 on no metric.
+
+| Arm (cosmos 1.1.8) | Busy-hour p99 (median, µs) | Paired result vs bare cosmos |
+| --- | --- | --- |
+| no flags | 4594 | baseline |
+| `--time-preemption` | 5205 | busy p99 3/9, nothing else called |
+| `-s 500 --time-preemption` | 4501 | busy p99 3/9, nothing else called |
+| `-c 75` | 10834 | loses busy p99 9/9 (2.4x worse) |
+| `-w` | 5918 | wins context switches 9/9 (+9.9%), loses network 9/9 (-9.3%) |
+| `-w --time-preemption` | 6367 | wins HTTP p99 8/9 and context switches 9/9, loses busy p99 7/9, network 9/9 |
+| bpfland (reference) | 2316 | wins busy p99 8/9, network 9/9 (+50.8%), fork 8/9 (+3.3%); loses context switches 9/9 (-19.5%), HTTP p50 7/9 |
+
+**Decision.** No variant qualifies. Bare cosmos stays.
+
+- The working theory was that HZ=100 lets a CPU-bound task overrun cosmos's 1 ms slice to the
+  next 10 ms tick, and that `--time-preemption` would fix the busy tail. It did not: the median
+  got slightly worse. That theory is dropped.
+- `-c 75` (the help text suggests a higher busy threshold for servers) more than doubles the busy
+  tail here. Do not use it.
+- `-w` (no wake-sync) moves cosmos toward bpfland in the opposite direction to what was wanted:
+  more context switches, less network. Context switches and loopback network pull against each
+  other through where a woken task is placed. A ping-pong benchmark rewards keeping the woken task
+  on the waker's CPU, network throughput rewards spreading it. One scheduler winning both may not
+  be possible.
+- bpfland's result from section 24 reproduced: busy tail and network clearly better, context
+  switches clearly worse. Its p50 loss is weaker this time (7 of 9, not 9 of 9).
+
+scx_loader runs bpfland in Server mode as `scx_bpfland -s 20000` (a 20 ms slice), checked on the
+box. A `[scheds.scx_bpfland] server_mode` array replaces those flags entirely.
