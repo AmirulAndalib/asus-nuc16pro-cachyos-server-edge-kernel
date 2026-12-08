@@ -160,6 +160,26 @@ profile_fair() {
   apply_root 'systemctl stop scx_loader 2>/dev/null'
   sleep 3
 }
+# cosmos with extra flags, passed the way the shipped loader would pass them: a server_mode
+# array under [scheds.scx_cosmos] (the key is the full binary name; a short one is ignored).
+# The running process is checked for the flags, because a wrong key fails silently.
+profile_cosmos_args() {  # profile_cosmos_args <flag>...
+  local arr="" a
+  for a in "$@"; do arr="${arr:+$arr, }\"$a\""; done
+  profile_servermax
+  apply_root "
+    printf 'default_sched = \"scx_cosmos\"\ndefault_mode  = \"Server\"\n\n[scheds.scx_cosmos]\nserver_mode = [%s]\n' '$arr' > /etc/scx_loader/config.toml
+    systemctl reset-failed scx_loader 2>/dev/null
+    systemctl restart scx_loader 2>/dev/null
+  "
+  sleep 5
+  WANT_COSMOS_ARGS="$*"   # checked by assert_arm, whose output reaches the log
+}
+profile_cosmos_tp()    { profile_cosmos_args --time-preemption; }
+profile_cosmos_tp500() { profile_cosmos_args -s 500 --time-preemption; }
+profile_cosmos_c75()   { profile_cosmos_args -c 75; }
+profile_cosmos_w()     { profile_cosmos_args -w; }
+profile_cosmos_tpw()   { profile_cosmos_args -w --time-preemption; }
 profile_lavd()     { profile_scx scx_lavd; }
 profile_bpfland()  { profile_scx scx_bpfland; }
 profile_p2dq()     { profile_scx scx_p2dq; }
@@ -199,12 +219,21 @@ arm_sched() {
   case "$1" in
     stock|fair) echo none ;;
     servermax|ultimate|zstd|lz4) echo "$SHIPPED_OPS" ;;
+    cosmos_*) echo cosmos ;;
     *) echo "$1" ;;
   esac
 }
 assert_arm() {  # assert_arm <profile>; exits the run (the trap restores servermax) on mismatch
   local want state ops i
   want="$(arm_sched "$1")"
+  case "$1" in
+    cosmos_*)
+      local args; args="$(ps -o args= -C scx_cosmos 2>/dev/null)"
+      case "$args" in
+        *"${WANT_COSMOS_ARGS:-unset}"*) ;;
+        *) echo; echo "FATAL: arm '$1' wants scx_cosmos ${WANT_COSMOS_ARGS:-?} but it runs as '$args'." >&2; exit 3 ;;
+      esac ;;
+  esac
   for i in $(seq 1 20); do
     state="$(cat /sys/kernel/sched_ext/state 2>/dev/null)"
     ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
@@ -398,7 +427,7 @@ main() {
   # Set before the header so it reports the rounds that actually run.
   case "${1:-}" in
     schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;;
-    schedlat|schedh2h) ROUNDS="${SCHEDLAT_ROUNDS:-9}"; LAT_N="${SCHEDLAT_N:-1000}" ;;
+    schedlat|schedh2h|cosmostune) ROUNDS="${SCHEDLAT_ROUNDS:-9}"; LAT_N="${SCHEDLAT_N:-1000}" ;;
   esac
   echo "==================================================================="
   echo "nuc16pro-bench   host=$(hostname)   kernel=$(uname -r)"
@@ -481,6 +510,26 @@ main() {
               run_bench httplat-p99 bench_httplat99 0
               run_bench httplat-busy-p99 bench_httplat_busy 0
               run_bench wakelat bench_wakelat 0 ;;
+    cosmostune) # can cosmos's own flags get bpfland's busy-load tail without its losses?
+              # The box runs HZ=100, so a 1 ms slice is only enforced at the next 10 ms tick
+              # unless --time-preemption arms a high-resolution timer.
+              echo "PRE-REGISTERED RULE (paired against cosmos with no flags): a cosmos variant ships"
+              echo "only if it beats the default on HTTP p99 under load in at least 8 of 9 rounds and"
+              echo "the default beats it in at least 8 of 9 on no metric. If more than one qualifies,"
+              echo "the one with fewer flags ships. bpfland runs as the reference, not as a candidate."
+              echo
+              PROFILES="servermax cosmos_tp cosmos_tp500 cosmos_c75 cosmos_w cosmos_tpw bpfland"
+              BASE_PROFILE="servermax"
+              CAND_PROFILE="cosmos_tp cosmos_tp500 cosmos_c75 cosmos_w cosmos_tpw bpfland"
+              run_bench httplat bench_httplat 0
+              run_bench httplat-p99 bench_httplat99 0
+              run_bench httplat-busy-p99 bench_httplat_busy 0
+              run_bench wakelat bench_wakelat 0
+              run_bench ctxswitch bench_switch 1
+              run_bench net bench_net 1
+              run_bench fork bench_fork 1
+              run_bench disk bench_disk 1
+              run_bench cpu bench_cpu 1 ;;
     schedh2h) # head-to-head after schedlat (2026-12-08): bpfland and cake beat cosmos on the
               # busy-hour tail in 9 of 9 paired rounds, cosmos beat both on p50 in 9 of 9.
               echo "PRE-REGISTERED RULE (paired, round by round): an arm WINS a metric when it beats"
@@ -505,7 +554,7 @@ main() {
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|schedh2h|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|schedh2h|cosmostune|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"
