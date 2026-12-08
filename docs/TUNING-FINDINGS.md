@@ -1546,8 +1546,41 @@ This is the third run to reproduce the same trade-off. Measured on this box:
   - about 20% more context switches per second, measured with `stress-ng --switch`, a synthetic
     ping-pong.
 
-cosmos stays the shipped default until the owner decides. A single scheduler that wins all of
-these needs a change to how one of them places woken tasks, a patch and a separate test, not a
-flag.
+A single scheduler that wins all of these needs a change to how one of them places woken tasks:
+a patch with its own test, not a flag.
+
+**Decision, 2026-12-09: bpfland `-s 20000` becomes the shipped scheduler.** The owner handed the
+call over, so it was made on the box's real workload. That workload:
+
+- about 90 containers behind a reverse proxy: media, arr, Home Assistant, paperless, n8n, speech;
+- mostly idle, load 2 to 3 on 16 CPUs;
+- with CPU-bound bursts from speech-to-text, OCR, Tika, Kometa and the boot container storm.
+  `/proc/pressure/cpu` showed about 2200 s of "some" stall in 73,000 s of uptime: something waited
+  for CPU about 3% of the time.
+
+The choice:
+
+- **Why bpfland.** During those bursts, bpfland's 3x lower HTTP tail is what anyone using the
+  services would notice. Its 50% higher loopback throughput is the path every proxied request
+  takes between containers.
+- **What it costs.** The p50 cost (about 52 µs) sits far under the LAN and WAN round trip, so no
+  user sees it. The context-switch loss is a synthetic ping-pong.
+
+The rule logged for each run is left as it was. This is the owner's decision, made on these
+numbers.
+
+Changes:
+
+- **Flags pinned in the loader config.** The updater writes
+  `[scheds.scx_bpfland] server_mode = ["-s", "20000"]`, so a nightly scx build cannot move the
+  box onto flags that were never measured.
+- **Fallback chain.** The direct unit now tries `scx_bpfland -s 20000` (with the boot-storm
+  retries), then cosmos, then bpfland with its own defaults, then lavd.
+- **A rung that never worked.** The old `scx_bpfland -s 20000 -S` rung had been failing at
+  argument parsing since bpfland 1.1.5 dropped `-S` (checked on the box).
+
+Rollback: set `default_sched = "scx_cosmos"` in `/etc/scx_loader/config.toml`, drop the
+`[scheds.scx_bpfland]` table and restart `scx_loader`. The updater writes its own config back on
+its next run, so for a lasting change, revert this commit.
 
 Logs: `.claude/max-2026-12-08/bench-logs/cosmostune-20261208.log`, `bpfltune-20261208.log`.

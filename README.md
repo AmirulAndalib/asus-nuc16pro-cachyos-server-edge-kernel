@@ -56,7 +56,7 @@ Rows with a link are backed by a measurement in the findings.
 | CPU target | `-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd`, the same feature set as `-march=native` on this CPU; Kconfig floor x86-64-v3 ([finding 19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30)) |
 | Timer | 100 Hz |
 | Preemption | `preempt=lazy` |
-| sched_ext | Compiled in, with BTF. `scx_loader` runs `scx_cosmos`, attached before Docker starts |
+| sched_ext | Compiled in, with BTF. `scx_loader` runs `scx_bpfland -s 20000`, attached before Docker starts |
 | Built in | NVMe, ADIOS, device-mapper, AES-NI, FAT/VFAT (the root and ESP path); `CONFIG_NUMA` off (one memory node); expedited RCU from a kthread |
 | Other | Full cgroup v2, CRIU, io_uring, TLS offload, XDP sockets, NVMe multipath |
 
@@ -201,9 +201,9 @@ The timer runs it daily at 04:00. Each run:
   provenance and that the new copy parses. `NUC16PRO_SELF_UPDATE=0` turns this off.
 - Installs a new kernel release: checksums, provenance, architecture check, `dpkg -i`, with
   `linux-image-generic` installed as a fallback.
-- Installs the newest scheduler release and runs `scx_cosmos` through `scx_loader` in Server
-  mode, ordered before `docker.service`; falls back to a direct unit with the chain
-  `scx_cosmos`, `scx_bpfland -s 20000 -S`, `scx_bpfland`, `scx_lavd`. Copies of the retired
+- Installs the newest scheduler release and runs `scx_bpfland -s 20000` through `scx_loader`
+  in Server mode, ordered before `docker.service`; falls back to a direct unit with the chain
+  `scx_bpfland -s 20000`, `scx_cosmos`, `scx_bpfland`, `scx_lavd`. Copies of the retired
   `scx_flash` and `scx_beerland` are moved to `/usr/local/lib/nuc16pro/retired-scx/`.
 - Installs the newest firmware release into `/lib/firmware/updates/` and CPU microcode into
   `/lib/firmware/intel-ucode/` when newer (see [Firmware](#firmware)). `NUC16PRO_FIRMWARE=0`
@@ -264,7 +264,7 @@ scheduler:
 ```bash
 scxctl start --scheduler scx_cosmos --mode Server    # through scx_loader
 systemctl stop scx_loader.service                    # or nuc16pro-scx-server.service, then run one by hand:
-sudo scx_bpfland -s 20000 -S
+sudo scx_bpfland -s 20000
 sudo scx_lavd                                        # topology-aware, last resort
 ```
 
