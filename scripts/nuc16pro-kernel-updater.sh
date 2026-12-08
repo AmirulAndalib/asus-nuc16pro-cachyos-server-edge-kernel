@@ -979,12 +979,15 @@ for b in scx_cosmos scx_cake scx_pandemonium scx_bpfland scx_p2dq scx_rusty scx_
 done
 
 msg "configuring sched_ext server mode"
-# Primary: scx_cosmos (scx_loader's Server profile passes it no flags). On the 2026-12-04
-#   bench of every scheduler that loads here (TUNING-FINDINGS section 22), no maintained
-#   one beat cosmos on any metric without losing on another; p2dq and pandemonium lose on
-#   several, so they are not in the chain. scx_rusty does not load on this !NUMA kernel.
-#   Falls through to bpfland -s 20000 -S -> bpfland -> lavd if cosmos is absent OR fails
-#   to attach.
+# Primary: scx_bpfland -s 20000, the flags scx_loader's Server profile gave it when it was
+#   measured. Since 2026-12-09 (TUNING-FINDINGS section 25): against cosmos it cut HTTP p99
+#   with every CPU busy about 3x and raised loopback (container-to-container) throughput
+#   about 50%, in three separate runs, for about 52 us more on a typical request and fewer
+#   context switches in a synthetic ping-pong. p2dq and pandemonium lose on several metrics,
+#   so they are not in the chain. scx_rusty does not load on this !NUMA kernel.
+#   Falls through to cosmos -> bpfland with its own defaults -> lavd if bpfland is absent OR
+#   fails to attach. (bpfland 1.1.5 no longer accepts -S, so the old "-s 20000 -S" rung
+#   always failed at argument parsing.)
 #
 # scx_lavd is topology-aware for Panther Lake P/E/LP-E but has a documented E-core
 # over-prioritization issue (observed on Lunar Lake, sibling arch), so it stays last.
@@ -1033,7 +1036,7 @@ try() {
   return 1
 }
 
-# The primary (scx_cosmos) can transiently fail ops.cgroup_init() with -ENOMEM during
+# The primary can transiently fail ops.cgroup_init() with -ENOMEM during
 # the boot container storm: ~20 docker-compose services mass-launch and extract images
 # in parallel and the kernel briefly cannot satisfy the scheduler's cgroup BPF
 # allocation (measured on this box: the scheduler unit starts ~68s into boot while
@@ -1045,23 +1048,23 @@ try() {
 # full retry window later (~135s) than a single-attempt chain, so a boot where every
 # retry fails is mildly worse (longer EEVDF), not neutral; a boot where a retry catches
 # runs the primary for the whole session.
-try_primary() {
-  command -v scx_cosmos >/dev/null 2>&1 || return 1
+try_primary() {  # try_primary <scheduler> <args>
+  command -v "$1" >/dev/null 2>&1 || return 1
   i=1
   while [ "$i" -le 8 ]; do
-    try scx_cosmos ""
+    try "$1" "$2"
     [ "$i" -eq 8 ] && break
     d=$((i * 5)); [ "$d" -gt 30 ] && d=30
-    echo "scx_cosmos attempt $i did not attach; retrying in ${d}s (boot memory pressure?)"
+    echo "$1 attempt $i did not attach; retrying in ${d}s (boot memory pressure?)"
     sleep "$d"
     i=$((i + 1))
   done
-  echo "scx_cosmos did not attach after 8 attempts, falling back"
+  echo "$1 did not attach after 8 attempts, falling back"
   return 1
 }
 
-try_primary                       || \
-try scx_bpfland  "-s 20000 -S"    || \
+try_primary scx_bpfland "-s 20000" || \
+try scx_cosmos   ""               || \
 try scx_bpfland  ""               || \
 try scx_lavd     ""               || \
 { echo "no scx scheduler attached, kernel EEVDF remains active"; exit 0; }
@@ -1127,8 +1130,14 @@ scx_loader_or_direct() {
 systemctl daemon-reload
 if systemctl cat scx_loader.service >/dev/null 2>&1; then
   mkdir -p /etc/scx_loader
-  SCX_CFG='default_sched = "scx_cosmos"
-default_mode  = "Server"'
+  # The flags are written here, not left to scx_loader's built-in Server profile, so a
+  # nightly scx build cannot move the box onto flags that were never measured. A server_mode
+  # array replaces the loader's flags; the key must be the full binary name.
+  SCX_CFG='default_sched = "scx_bpfland"
+default_mode  = "Server"
+
+[scheds.scx_bpfland]
+server_mode = ["-s", "20000"]'
   SCX_CFG_CHANGED=0
   if [ "$(cat /etc/scx_loader/config.toml 2>/dev/null)" != "$SCX_CFG" ]; then
     printf '%s\n' "$SCX_CFG" > /etc/scx_loader/config.toml
@@ -2016,7 +2025,7 @@ done
 #   was rejected and the kernel ran 'full'. preempt=lazy IS honored (verified at cold
 #   boot) and is the throughput-lean server pick: fair-class tasks run fuller slices
 #   while RT-class threaded IRQs still preempt immediately (low latency). The sched_ext
-#   scheduler (scx_cosmos) makes the real placement decisions regardless. Runtime-switchable
+#   scheduler (scx_bpfland) makes the real placement decisions regardless. Runtime-switchable
 #   via /sys/kernel/debug/sched/preempt.
 # mitigations=auto: keep CPU vulnerability mitigations on (box is internet-exposed).
 # No i915.enable_guc=3: Panther Lake iGPU uses xe driver, not i915

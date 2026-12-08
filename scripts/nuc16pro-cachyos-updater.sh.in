@@ -279,10 +279,10 @@ PLY_NOOP
 fi
 
 msg "configuring sched_ext server mode"
-# Same order as on Ubuntu: scx_loader with scx_cosmos in Server mode first, and the direct unit
-# with the ENOMEM-retrying wrapper (scx_cosmos, then the bpfland, bpfland and lavd
-# fallbacks) when scx_loader is missing, does not start, or starts without attaching a
-# scheduler (TUNING-FINDINGS section 22).
+# Same order as on Ubuntu: scx_loader with scx_bpfland -s 20000 in Server mode first, and the
+# direct unit with the ENOMEM-retrying wrapper (scx_bpfland -s 20000, then the cosmos,
+# bpfland and lavd fallbacks) when scx_loader is missing, does not start, or starts without
+# attaching a scheduler (TUNING-FINDINGS section 25).
 install -Dm755 /dev/stdin /usr/local/sbin/scx-servermax-start.sh <<'SCX_WRAPPER'
 @@FILE:scripts/scx-servermax-start.sh@@
 SCX_WRAPPER
@@ -309,8 +309,12 @@ if systemctl cat scx_loader.service >/dev/null 2>&1; then
 @@FILE:systemd/scx_loader-boot-order.conf@@
 SCX_ORDER
   mkdir -p /etc/scx_loader
-  SCX_CFG='default_sched = "scx_cosmos"
-default_mode  = "Server"'
+  # Flags pinned here so a nightly scx build cannot change them unmeasured.
+  SCX_CFG='default_sched = "scx_bpfland"
+default_mode  = "Server"
+
+[scheds.scx_bpfland]
+server_mode = ["-s", "20000"]'
   SCX_CFG_CHANGED=0
   if [ "$(cat /etc/scx_loader/config.toml 2>/dev/null)" != "$SCX_CFG" ]; then
     printf '%s\n' "$SCX_CFG" > /etc/scx_loader/config.toml

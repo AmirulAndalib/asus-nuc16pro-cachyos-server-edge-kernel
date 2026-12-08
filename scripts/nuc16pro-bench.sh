@@ -11,7 +11,7 @@
 #
 # WHAT IT COMPARES
 #   stock      kernel-default tuning: EEVDF, PMD-only THP, mq-deadline, distro sysctls
-#   servermax  what this repo ships today: scx_cosmos, mTHP 16/32/64, ADIOS, tuned sysctls
+#   servermax  what this repo ships today: scx_bpfland -s 20000, mTHP 16/32/64, ADIOS, tuned sysctls
 #   ultimate   servermax plus the candidates under test this round
 #
 # SCOPE LIMIT, STATED HONESTLY
@@ -56,7 +56,7 @@ DUR="${DUR:-12}"
 LAT_URL="${LAT_URL:-http://127.0.0.1/}"   # bench_httplat target: any local HTTP endpoint
 LAT_N="${LAT_N:-400}"                      # requests per bench_httplat sample
 DRY="${DRY:-0}"
-SHIPPED_OPS=cosmos   # root/ops prefix of the scheduler profile_servermax configures
+SHIPPED_OPS=bpfland  # root/ops prefix of the scheduler profile_servermax configures
 WORKDIR="$(mktemp -d /tmp/nuc16pro-bench.XXXXXX)"
 RESULTS="$WORKDIR/results"; mkdir -p "$RESULTS"
 
@@ -114,7 +114,7 @@ profile_stock() {
 
 profile_servermax() {
   apply_root '
-    printf "default_sched = \"scx_cosmos\"\ndefault_mode  = \"Server\"\n" > /etc/scx_loader/config.toml
+    printf "default_sched = \"scx_bpfland\"\ndefault_mode  = \"Server\"\n\n[scheds.scx_bpfland]\nserver_mode = [\"-s\", \"20000\"]\n" > /etc/scx_loader/config.toml
     for o in 16 32 64; do echo always > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     for o in 128 256 512 1024; do echo never > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     echo inherit > /sys/kernel/mm/transparent_hugepage/hugepages-2048kB/enabled 2>/dev/null
@@ -135,12 +135,12 @@ profile_servermax() {
     systemctl reset-failed scx_loader 2>/dev/null   # many arms in a row hit StartLimitBurst=5/10s
     systemctl restart scx_loader 2>/dev/null
   '
-  sleep 4   # scx_loader needs a moment to attach scx_cosmos before benchmarking
+  sleep 4   # scx_loader needs a moment to attach the scheduler before benchmarking
 }
 
 # Whole-scheduler comparison: servermax tuning with scx_loader running another sched_ext
 # scheduler in the same Server mode, so each gets the flags its upstream loader profile
-# gives it for servers. profile_servermax rewrites the config back to scx_cosmos, so the exit
+# gives it for servers. profile_servermax rewrites the config back to the shipped scheduler, so the exit
 # trap always lands back on the shipped scheduler.
 profile_scx() {  # profile_scx <scheduler binary>
   profile_servermax
@@ -199,7 +199,7 @@ profile_pandemonium() { profile_scx scx_pandemonium; }
 
 profile_ultimate() {
   apply_root '
-    printf "default_sched = \"scx_cosmos\"\ndefault_mode  = \"Server\"\n" > /etc/scx_loader/config.toml
+    printf "default_sched = \"scx_bpfland\"\ndefault_mode  = \"Server\"\n\n[scheds.scx_bpfland]\nserver_mode = [\"-s\", \"20000\"]\n" > /etc/scx_loader/config.toml
     for o in 16 32 64; do echo always > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     for o in 128 256 512 1024; do echo never > /sys/kernel/mm/transparent_hugepage/hugepages-${o}kB/enabled 2>/dev/null; done
     echo inherit > /sys/kernel/mm/transparent_hugepage/hugepages-2048kB/enabled 2>/dev/null

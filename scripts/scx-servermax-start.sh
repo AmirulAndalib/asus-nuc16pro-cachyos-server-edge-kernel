@@ -37,7 +37,7 @@ try() {
   return 1
 }
 
-# The primary (scx_cosmos) can transiently fail ops.cgroup_init() with -ENOMEM during
+# The primary can transiently fail ops.cgroup_init() with -ENOMEM during
 # the boot container storm: ~20 docker-compose services mass-launch and extract images
 # in parallel and the kernel briefly cannot satisfy the scheduler's cgroup BPF
 # allocation (measured on this box: the scheduler unit starts ~68s into boot while
@@ -49,23 +49,23 @@ try() {
 # full retry window later (~135s) than a single-attempt chain, so a boot where every
 # retry fails is mildly worse (longer EEVDF), not neutral; a boot where a retry catches
 # runs the primary for the whole session.
-try_primary() {
-  command -v scx_cosmos >/dev/null 2>&1 || return 1
+try_primary() {  # try_primary <scheduler> <args>
+  command -v "$1" >/dev/null 2>&1 || return 1
   i=1
   while [ "$i" -le 8 ]; do
-    try scx_cosmos ""
+    try "$1" "$2"
     [ "$i" -eq 8 ] && break
     d=$((i * 5)); [ "$d" -gt 30 ] && d=30
-    echo "scx_cosmos attempt $i did not attach; retrying in ${d}s (boot memory pressure?)"
+    echo "$1 attempt $i did not attach; retrying in ${d}s (boot memory pressure?)"
     sleep "$d"
     i=$((i + 1))
   done
-  echo "scx_cosmos did not attach after 8 attempts, falling back"
+  echo "$1 did not attach after 8 attempts, falling back"
   return 1
 }
 
-try_primary                       || \
-try scx_bpfland  "-s 20000 -S"    || \
+try_primary scx_bpfland "-s 20000" || \
+try scx_cosmos   ""               || \
 try scx_bpfland  ""               || \
 try scx_lavd     ""               || \
 { echo "no scx scheduler attached, kernel EEVDF remains active"; exit 0; }

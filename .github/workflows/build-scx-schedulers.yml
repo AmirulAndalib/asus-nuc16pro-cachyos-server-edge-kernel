@@ -259,7 +259,7 @@ jobs:
           exists, otherwise that repo's newest release tag, never its default branch)
           and shipped with their systemd unit, DBus activation/policy, and
           polkit action, patched to \`/usr/local/bin\`. The updater installs and enables
-          \`scx_loader.service\` (default \`scx_cosmos\` in Server mode); the direct
+          \`scx_loader.service\` (default \`scx_bpfland -s 20000\` in Server mode); the direct
           \`nuc16pro-scx-server.service\` stays the fallback if scx_loader is absent.
           NOTES_EOF
 

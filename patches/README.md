@@ -76,7 +76,7 @@ CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
 
 The fair-class patches (0805, 0806, 1000, 1303, 1304) only act while no sched_ext scheduler is
 attached: early boot before `scx_loader` starts, and if every scheduler fails to load. With
-scx_cosmos running they are idle code.
+a sched_ext scheduler running they are idle code.
 
 ## Updating a patch
 
