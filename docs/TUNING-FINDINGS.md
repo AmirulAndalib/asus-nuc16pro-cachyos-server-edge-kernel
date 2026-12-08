@@ -1515,3 +1515,39 @@ least 8 of 9 rounds and bare cosmos beats it in at least 8 of 9 on no metric.
 
 scx_loader runs bpfland in Server mode as `scx_bpfland -s 20000` (a 20 ms slice), checked on the
 box. A `[scheds.scx_bpfland] server_mode` array replaces those flags entirely.
+
+**Then bpfland's own flags (`bpfltune`).** Could a bpfland flag win back context switches and
+p50 while keeping the tail and the network? Bare bpfland (the loader's `-s 20000`) and four
+variants against cosmos, on the four metrics that separate them, every arm's command line
+checked. Rule logged first: an arm is better only if it beats cosmos on busy p99 and network in at
+least 8 of 9 rounds each and cosmos beats it in at least 8 of 9 on no metric.
+
+| Arm (bpfland 1.1.5) | HTTP p50 | Busy p99 | Context switches | Network |
+| --- | --- | --- | --- | --- |
+| cosmos (baseline) | 825 µs | 5031 µs | 1.70 M/s | 45.4 k |
+| `-s 20000` (loader default) | 877, loses 8/9 | 1642, wins 9/9 | -19.5%, loses 9/9 | +53.5%, wins 9/9 |
+| `-s 1600` | 886, loses 7/9 | 2196, wins 8/9 | -18.8%, loses 9/9 | +44.9%, wins 9/9 |
+| `-s 5000` | 911, loses 9/9 | 1637, wins 9/9 | -18.6%, loses 9/9 | +43.2%, wins 9/9 |
+| `-s 20000 --no-preempt` | 896, loses 9/9 | 10016, loses 8/9 | -23.8%, loses 9/9 | +57.1%, wins 9/9 |
+| `-s 20000 -g 500` | 914, loses 9/9 | 4676, 5/9 | -22.1%, loses 9/9 | +49.8%, wins 9/9 |
+
+**Decision.** No arm qualifies. Every bpfland setting loses context switches by about 19-24% in
+9 of 9 rounds and HTTP p50 by 50-90 µs. Slice length and the preemption knobs do not move either
+loss, so it is how bpfland places woken tasks, not a tuning value. Wake-time preemption is what
+buys the tail: without it the busy p99 doubles. The loader's own flags are the best bpfland here.
+
+This is the third run to reproduce the same trade-off. Measured on this box:
+
+- **bpfland (`-s 20000`):**
+  - HTTP p99 under full CPU load about 3x lower (1.6 vs 5.0 ms);
+  - loopback network about 50% higher.
+- **cosmos:**
+  - HTTP p50 about 6% lower (52 µs);
+  - about 20% more context switches per second, measured with `stress-ng --switch`, a synthetic
+    ping-pong.
+
+cosmos stays the shipped default until the owner decides. A single scheduler that wins all of
+these needs a change to how one of them places woken tasks, a patch and a separate test, not a
+flag.
+
+Logs: `.claude/max-2026-12-08/bench-logs/cosmostune-20261208.log`, `bpfltune-20261208.log`.
