@@ -176,3 +176,44 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: dist/*.pkg.tar.zst
+
+      # As in build-cachyos-server.yml: verify every package the box installs with the CachyOS
+      # updater's own flags (this workflow, the branch it ran on), retrying while a new
+      # attestation shows up, and delete the pre-release if any package fails. Left in place it
+      # would be the newest arch-v release, which the updater refuses, so it would block newer
+      # kernels being picked up until the next publish.
+      - name: Verify provenance as the box will, withdraw the release if it fails
+        if: always() && steps.release.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          bad=()
+          case "$REF" in
+            refs/heads/master | refs/heads/beta/cachyos) ;;
+            *)
+              echo "::error title=Pre-release withdrawn::$TAG deleted: published from $REF; the CachyOS updater accepts only master and beta/cachyos"
+              gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes
+              exit 1
+              ;;
+          esac
+          for f in dist/*.pkg.tar.zst; do
+            n=0
+            until gh attestation verify "$f" --repo "$REPO" \
+                  --signer-workflow "$REPO/.github/workflows/build-cachyos-pacman.yml" \
+                  --source-ref "$REF" >/dev/null; do
+              n=$((n + 1))
+              if [ "$n" -ge 5 ]; then bad+=("$(basename "$f")"); break; fi
+              echo "attestation for $(basename "$f") not verifiable yet, retry $n of 4 in 30s"
+              sleep 30
+            done
+          done
+          if [ "${#bad[@]}" -gt 0 ]; then
+            echo "::error title=Pre-release withdrawn::$TAG deleted: no verifiable attestation for ${bad[*]}"
+            gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes
+            exit 1
+          fi
+          echo "provenance verified for every package the CachyOS updater installs"

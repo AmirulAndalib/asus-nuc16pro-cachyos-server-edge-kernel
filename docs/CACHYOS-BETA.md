@@ -60,7 +60,32 @@ The updater never runs a partial upgrade: packages go in with `pacman -S --neede
 It masks `power-profiles-daemon` (as on Ubuntu, so EPP has one owner) and overrides CachyOS's
 `60-ioschedulers.rules` with a `/dev/null` link so the repo's ADIOS/BFQ rule is the only one.
 `ananicy-cpp` is left running: nothing here has measured it against the sched_ext scheduler
-(`scx_cosmos` since 2026-12-04).
+(`scx_bpfland -s 20000` since 2026-12-09, TUNING-FINDINGS section 25).
+
+### Boot fallback, provenance and the watchdog (added 2026-12-09, not yet run in a VM)
+
+The same safety net as the Ubuntu updater, adapted to a box that reboots on its own schedule:
+
+- **Provenance.** Before `pacman -U`, every package's attestation must name
+  `build-cachyos-pacman.yml` run from `master` or `beta/cachyos` (gh from `github-cli`). A
+  failure skips only the kernel: the tag is not recorded, `provenance-failed` is written for the
+  health check, and the next run checks again. Local packages (`NUC16PRO_LOCAL_PKGS`) are not
+  checked. The publish job verifies its own pre-release the same way and deletes it if it fails.
+- **One-shot boot.** A newly installed build is not made the default. On GRUB the default goes to
+  the repository's `linux-cachyos` and `grub-reboot` arms ours; on systemd-boot the same with
+  `bootctl set-default` and `bootctl set-oneshot`. `boot-pending` records the release, the kernel
+  release and the boot id. `nuc16pro-boot-confirm.timer` (3 minutes into each boot) promotes our
+  kernel once it is up with sshd running, or writes `failed-tag` if the machine rebooted onto
+  anything else. The boot id keeps a build armed before a reboot from counting as failed.
+- **Limine has no fallback yet.** Our entry is first in `BOOT_ORDER`, so it is the default as
+  soon as it is installed. Limine honours a Boot Loader Interface one-shot, but that path has not
+  been tried on a CachyOS limine install, so the updater only warns.
+- **Hardware watchdog.** `nuc16pro-watchdog.service` loads `wdat_wdt` and systemd feeds it with a 2
+  minute timeout, as on the box today (tested there 2026-12-09).
+
+Tested so far: the GRUB entry lookup against an Arch-style `grub.cfg` (exact image match, fallback
+entries skipped) and the confirm script's outcomes in a sandbox. Not yet: a full run in a CachyOS
+VM with GRUB and with systemd-boot.
 
 ## What has been tested, and what has not
 

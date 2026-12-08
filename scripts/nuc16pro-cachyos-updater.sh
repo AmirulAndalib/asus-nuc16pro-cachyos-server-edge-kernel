@@ -78,6 +78,74 @@ merge_cmdline() {
   done
   echo "$cur $CMDLINE_ADD" | xargs
 }
+# GRUB menu entry id (with its submenu id in front where it has one) of the first normal entry
+# that boots /vmlinuz-<name> exactly, so linux-cachyos does not match linux-cachyos-nuc16pro.
+# Fallback and recovery entries reset the id, so their linux lines never match.
+grub_entry_id() {
+  awk -v re="/vmlinuz-$1([ \t]|\$)" '
+    /^submenu /  { match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); sub_id = substr($0, RSTART + 22, RLENGTH - 22) }
+    /^[ \t]*menuentry / {
+      id = ""
+      if (index($0, "fallback") == 0 && index($0, "recovery") == 0) {
+        match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); id = substr($0, RSTART + 22, RLENGTH - 22); top = ($0 ~ /^menuentry/)
+      }
+    }
+    $0 ~ re && id != "" { print (top || sub_id == "" ? id : sub_id ">" id); exit }
+  ' /boot/grub/grub.cfg
+}
+# Record a build armed for a one-shot boot for nuc16pro-boot-confirm: the release, the kernel
+# release it boots as (its modules directory, which is what uname -r reports), and this boot's id.
+arm_pending() {
+  local krel
+  krel="$(pacman -Qlq "$PKGBASE" | sed -n 's|^/usr/lib/modules/\([^/]*\)/vmlinuz$|\1|p' | head -1)"
+  if [ -z "$krel" ]; then
+    echo "warn: could not read the kernel release of $PKGBASE; it boots once but will not be promoted"
+    return 0
+  fi
+  echo "$TAG $krel $BOOT_ID" > "$BOOT_PENDING_FILE"
+}
+
+# Provenance, as in the Ubuntu updater: SHA256SUMS ships beside the files it lists, so it proves a
+# download was not damaged, not who built it. The packages are also attested by the workflow that
+# built them (build-cachyos-pacman.yml); this checks that attestation against Sigstore's trust
+# root, with the bundle from the public attestations API (no login). The pre-releases are
+# published from beta/cachyos until the move and from master after it, so either ref passes.
+# Anything that fails returns non-zero and the caller keeps what is installed; the next run tries
+# again. NUC16PRO_VERIFY_PROVENANCE=0 skips the check for one manual run.
+ATTEST_DIR="$STATE_DIR/attest"
+verify_provenance() {
+  local file="$1" workflow=build-cachyos-pacman.yml digest bundle ref
+  if [ "${NUC16PRO_VERIFY_PROVENANCE:-1}" != 1 ]; then
+    echo "provenance: check skipped for $(basename "$file") (NUC16PRO_VERIFY_PROVENANCE=0)"
+    return 0
+  fi
+  if ! gh attestation verify --help >/dev/null 2>&1; then
+    echo "warn: provenance: gh with 'attestation verify' is not installed (pacman -S github-cli)"
+    return 1
+  fi
+  install -d -m 0700 "$ATTEST_DIR"
+  digest="$(sha256sum "$file" | cut -d' ' -f1)"
+  bundle="$ATTEST_DIR/sha256-$digest.jsonl"
+  if ! fetch "https://api.github.com/repos/${OWNER_REPO}/attestations/sha256:${digest}" |
+       jq -ce '.attestations[].bundle' > "$bundle" || [ ! -s "$bundle" ]; then
+    echo "warn: provenance: no attestation found for $(basename "$file") (not published yet, or the API is unreachable)"
+    rm -f "$bundle"
+    return 1
+  fi
+  for ref in refs/heads/master refs/heads/beta/cachyos; do
+    if env -u GH_TOKEN -u GITHUB_TOKEN HOME="$ATTEST_DIR" GH_CONFIG_DIR="$ATTEST_DIR/gh" \
+         gh attestation verify "$file" --bundle "$bundle" --repo "$OWNER_REPO" \
+         --signer-workflow "$OWNER_REPO/.github/workflows/$workflow" \
+         --source-ref "$ref" >/dev/null 2>&1; then
+      rm -f "$bundle"
+      echo "provenance: $(basename "$file") built by $workflow on ${ref#refs/heads/}"
+      return 0
+    fi
+  done
+  echo "warn: provenance: $(basename "$file") is not attested by $workflow on master or beta/cachyos"
+  rm -f "$bundle"
+  return 1
+}
 
 msg "nuc16pro CachyOS updater"
 echo "system: ${PRETTY_NAME:-unknown}, running $(uname -r)"
@@ -91,7 +159,7 @@ msg "ensuring tools, firmware, microcode and schedulers"
 # linux-firmware, intel-ucode and wireless-regdb from the repos replace the Ubuntu build's
 # firmware overlay: Arch packages them from the upstream tags within days. scx-scheds carries the
 # schedulers; scx_loader and scxctl ship either in it or in scx-tools, depending on the snapshot.
-pkg_install curl jq zstd ethtool lm_sensors smartmontools nvme-cli \
+pkg_install curl jq zstd ethtool lm_sensors smartmontools nvme-cli github-cli \
   linux-firmware intel-ucode wireless-regdb scx-scheds scx-tools
 # Hardware transcode userspace (iHD VA-API, oneVPL) and lavapipe for the RDP workaround below.
 pkg_install intel-media-driver vpl-gpu-rt libva-utils vulkan-swrast \
@@ -118,8 +186,43 @@ else
 fi
 echo "latest: $TAG (installed: ${LAST_TAG:-none})"
 
+# Boot fallback state, shared with nuc16pro-boot-confirm. boot-pending is
+# "<tag> <kernel release> <boot id>" for a build armed for a one-shot boot; failed-tag names a
+# release whose kernel did not come up; provenance-failed names one that failed verify_provenance.
+# The boot id matters here: this updater does not reboot, so a pending build only counts as failed
+# once the machine has rebooted without coming up on it. The confirm timer normally settles this
+# at boot; it is repeated here in case it did not run.
+BOOT_PENDING_FILE="$STATE_DIR/boot-pending"
+FAILED_TAG_FILE="$STATE_DIR/failed-tag"
+PROVENANCE_FAILED_FILE="$STATE_DIR/provenance-failed"
+BOOT_ID="$(cat /proc/sys/kernel/random/boot_id)"
+ARM_ONESHOT=0
+SKIP_KERNEL=0
+if [ -s "$BOOT_PENDING_FILE" ]; then
+  read -r PENDING_TAG PENDING_KERNEL PENDING_BOOT < "$BOOT_PENDING_FILE" || true
+  if [ -n "${PENDING_KERNEL:-}" ] && [ "${PENDING_BOOT:-}" != "$BOOT_ID" ] && [ "$(uname -r)" != "$PENDING_KERNEL" ]; then
+    echo "warn: $PENDING_TAG ($PENDING_KERNEL) was booted once and did not come up"
+    echo "$PENDING_TAG" > "$FAILED_TAG_FILE"
+    rm -f "$BOOT_PENDING_FILE"
+  fi
+fi
+# A failed release is not installed again; a newer one clears the mark (rm failed-tag retries).
+if [ -s "$FAILED_TAG_FILE" ] && [ "$(cat "$FAILED_TAG_FILE")" = "$TAG" ]; then
+  echo "warn: $TAG did not boot here before; staying on $(uname -r) (rm $FAILED_TAG_FILE to retry it)"
+  SKIP_KERNEL=1
+elif [ -s "$FAILED_TAG_FILE" ]; then
+  echo "a newer release than $(cat "$FAILED_TAG_FILE") (which failed to boot) is out; trying $TAG"
+  rm -f "$FAILED_TAG_FILE"
+fi
+if [ -s "$PROVENANCE_FAILED_FILE" ] && [ "$(cat "$PROVENANCE_FAILED_FILE")" != "$TAG" ]; then
+  rm -f "$PROVENANCE_FAILED_FILE"
+fi
+
 INSTALLED_VER="$(pacman -Q "$PKGBASE" 2>/dev/null | awk '{print $2}' || true)"
-if [ "$TAG" != "$LAST_TAG" ] || [ -z "$INSTALLED_VER" ]; then
+NEED_REBOOT=0
+if [ "$SKIP_KERNEL" = 1 ]; then
+  :
+elif [ "$TAG" != "$LAST_TAG" ] || [ -z "$INSTALLED_VER" ]; then
   if [ -z "${NUC16PRO_LOCAL_PKGS:-}" ]; then
     rm -rf "$WORK_DIR/pkg" && mkdir -p "$WORK_DIR/pkg"
     ( cd "$WORK_DIR/pkg"
@@ -130,23 +233,40 @@ if [ "$TAG" != "$LAST_TAG" ] || [ -z "$INSTALLED_VER" ]; then
   ( cd "$WORK_DIR/pkg" && sha256sum --strict -c SHA256SUMS )
   mapfile -t PKGS < <(find "$WORK_DIR/pkg" -maxdepth 1 -name "${PKGBASE}-*.pkg.tar.zst" ! -name '*-dbg-*' | sort)
   [ "${#PKGS[@]}" -gt 0 ] || { echo "release $TAG has no ${PKGBASE} packages"; exit 1; }
-  # -U on a package with the same name replaces the previous build; the repository's own
-  # linux-cachyos stays installed beside it as the fallback boot entry.
-  # The package version is CachyOS's pkgver-pkgrel, which a rebuild of the same CachyOS version
-  # (new extra patches, a config fix) keeps, so neither --needed nor a version compare can tell
-  # two builds apart. The kernel package's build date can: install, without --needed, unless
-  # the release's package is the very build already installed (a rerun from the same directory).
-  KPKG="$(printf '%s\n' "${PKGS[@]}" | grep -v -- "/${PKGBASE}-headers-" | head -1)"
-  WANT_BUILD="$(LC_ALL=C pacman -Qip "$KPKG" | sed -n 's/^Build Date *: //p')"
-  HAVE_BUILD="$(LC_ALL=C pacman -Qi "$PKGBASE" 2>/dev/null | sed -n 's/^Build Date *: //p' || true)"
-  if [ -n "$WANT_BUILD" ] && [ "$WANT_BUILD" = "$HAVE_BUILD" ]; then
-    echo "the kernel from $TAG is already installed (built $HAVE_BUILD)"
-    NEED_REBOOT=0
+  # Fail closed, but only for the kernel: the tuning, schedulers and health check below still
+  # run, the tag is not recorded as installed, and the next run checks it again. Local packages
+  # (a workflow artifact) are not published, so they carry no attestation to check.
+  PROV_OK=1
+  if [ -n "${NUC16PRO_LOCAL_PKGS:-}" ]; then
+    echo "provenance: not checked for local packages from $NUC16PRO_LOCAL_PKGS"
   else
-    pacman -U --noconfirm "${PKGS[@]}"
-    NEED_REBOOT=1
+    for p in "${PKGS[@]}"; do
+      verify_provenance "$p" || { PROV_OK=0; break; }
+    done
   fi
-  echo "$TAG" > "$LAST_TAG_FILE"
+  if [ "$PROV_OK" = 0 ]; then
+    echo "error: $TAG failed the provenance check; kernel not installed, the next run retries"
+    echo "$TAG" > "$PROVENANCE_FAILED_FILE"
+  else
+    rm -f "$PROVENANCE_FAILED_FILE"
+    # -U on a package with the same name replaces the previous build; the repository's own
+    # linux-cachyos stays installed beside it as the fallback boot entry.
+    # The package version is CachyOS's pkgver-pkgrel, which a rebuild of the same CachyOS version
+    # (new extra patches, a config fix) keeps, so neither --needed nor a version compare can tell
+    # two builds apart. The kernel package's build date can: install, without --needed, unless
+    # the release's package is the very build already installed (a rerun from the same directory).
+    KPKG="$(printf '%s\n' "${PKGS[@]}" | grep -v -- "/${PKGBASE}-headers-" | head -1)"
+    WANT_BUILD="$(LC_ALL=C pacman -Qip "$KPKG" | sed -n 's/^Build Date *: //p')"
+    HAVE_BUILD="$(LC_ALL=C pacman -Qi "$PKGBASE" 2>/dev/null | sed -n 's/^Build Date *: //p' || true)"
+    if [ -n "$WANT_BUILD" ] && [ "$WANT_BUILD" = "$HAVE_BUILD" ]; then
+      echo "the kernel from $TAG is already installed (built $HAVE_BUILD)"
+    else
+      pacman -U --noconfirm "${PKGS[@]}"
+      NEED_REBOOT=1
+      ARM_ONESHOT=1
+    fi
+    echo "$TAG" > "$LAST_TAG_FILE"
+  fi
 else
   echo "kernel already at $TAG ($INSTALLED_VER)"
   NEED_REBOOT=0
@@ -736,8 +856,22 @@ note "uptime:$(uptime -p 2>/dev/null | sed 's/^up//' || true)"
 # boot still waiting for confirmation.
 st=/var/lib/nuc16pro-kernel-updater
 [ -s "$st/failed-tag" ] && flag "release $(cat "$st/failed-tag") failed to boot; staying on $(uname -r) until a newer release (rm $st/failed-tag to retry)"
+[ -s "$st/provenance-failed" ] && flag "release $(cat "$st/provenance-failed") did not pass the provenance check; staying on $(uname -r), the updater retries it every run"
 [ -s "$st/boot-pending" ] && note "kernel booted once, awaiting confirmation: $(cat "$st/boot-pending")"
 note "kernel.panic: $(cat /proc/sys/kernel/panic) s (0 means a panic hangs instead of rebooting)"
+# Hardware watchdog (wdat_wdt from the ACPI WDAT table): systemd feeds it, so a hang that never
+# panics still resets the board.
+wd=/sys/class/watchdog/watchdog0
+if [ -e "$wd" ]; then
+  wd_id=$(cat "$wd/identity" 2>/dev/null)
+  if [ "$(cat "$wd/state" 2>/dev/null)" = active ]; then
+    note "hardware watchdog: ${wd_id:-unknown} armed, $(cat "$wd/timeout" 2>/dev/null)s timeout"
+  else
+    flag "hardware watchdog ${wd_id:-unknown} present but not armed (is RuntimeWatchdogSec set?)"
+  fi
+else
+  flag "no hardware watchdog device (systemctl status nuc16pro-watchdog.service); a hang that never panics needs a power cycle"
+fi
 # Both reported, neither flagged. The kdump reservation is RAM the box cannot use, which is
 # worth seeing on a machine whose tightest resource is memory, but keeping crash dumps on a
 # remotely administered server is an operator decision.
@@ -1263,6 +1397,154 @@ HC_TIMER
 systemctl daemon-reload
 systemctl enable --now nuc16pro-healthcheck.timer || true
 
+msg "installing boot confirmation"
+# Promotes a build booted once to the boot default after it comes up (see the script).
+install -Dm755 /dev/stdin /usr/local/sbin/nuc16pro-boot-confirm <<'BOOT_CONFIRM'
+#!/usr/bin/env bash
+# nuc16pro-boot-confirm (CachyOS): makes a newly installed linux-cachyos-nuc16pro the boot default
+# only after it has booted. The CachyOS counterpart of scripts/nuc16pro-boot-confirm.sh.
+#
+# When nuc16pro-cachyos-updater.sh installs a new build it leaves the default on the CachyOS
+# repository kernel (linux-cachyos, always installed beside ours) and arms a one-shot boot of ours:
+# grub-reboot for GRUB, bootctl set-oneshot for systemd-boot. It records
+# "<tag> <kernel release> <boot id>" in boot-pending. Unlike the Ubuntu updater it does not reboot
+# by itself, so the boot id says whether a reboot has happened since the one-shot was armed. This
+# runs from a timer a few minutes into every boot:
+#
+#   - same boot as the arming: nothing to judge yet.
+#   - running the pending kernel and sshd is up: it works, so it becomes the default.
+#   - running anything else: the one-shot boot did not come up (a panic reboots after panic=10,
+#     the hardware watchdog resets a hang) and the loader fell back to the default. The tag goes
+#     into failed-tag, so the updater does not install it again; a newer release clears that.
+#   - running the pending kernel but sshd never comes up: nothing is promoted, so the next
+#     reboot returns to the repository kernel.
+#
+# Only local state is checked. An internet outage must not mark a working kernel as failed.
+set -euo pipefail
+
+PKGBASE=linux-cachyos-nuc16pro
+STATE_DIR=/var/lib/nuc16pro-kernel-updater
+PENDING="$STATE_DIR/boot-pending"
+FAILED="$STATE_DIR/failed-tag"
+
+[ -s "$PENDING" ] || exit 0
+read -r tag kernel armed_boot < "$PENDING" || true
+if [ -z "${tag:-}" ] || [ -z "${kernel:-}" ]; then
+  echo "boot-pending is malformed; removing it"
+  rm -f "$PENDING"
+  exit 0
+fi
+
+if [ -n "${armed_boot:-}" ] && [ "$armed_boot" = "$(cat /proc/sys/kernel/random/boot_id)" ]; then
+  echo "$tag ($kernel) is armed for the next boot; no reboot yet"
+  exit 0
+fi
+
+running="$(uname -r)"
+if [ "$running" != "$kernel" ]; then
+  echo "$tag ($kernel) was booted once and did not come up; this boot runs $running, which stays the default"
+  echo "$tag" > "$FAILED"
+  rm -f "$PENDING"
+  exit 0
+fi
+
+# Arch names the unit sshd; it can be socket-activated too.
+ok=0
+for _ in $(seq 1 60); do
+  for u in sshd.service sshd.socket ssh.service ssh.socket; do
+    if systemctl is-active --quiet "$u"; then ok=1; break 2; fi
+  done
+  sleep 10
+done
+if [ "$ok" != 1 ]; then
+  echo "sshd is not running on $kernel after 10 minutes; leaving it unpromoted, the next reboot returns to the previous default"
+  exit 1
+fi
+
+if [ -f /etc/default/grub ] && command -v grub-set-default >/dev/null 2>&1 && [ -s /boot/grub/grub.cfg ]; then
+  # Same entry-id lookup as the updater: the first non-fallback, non-recovery menuentry whose
+  # linux line names our kernel image, with its submenu id in front where it has one.
+  entry="$(awk -v k="vmlinuz-$PKGBASE" '
+    /^submenu /  { match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); sub_id = substr($0, RSTART + 22, RLENGTH - 22) }
+    /^[ \t]*menuentry / && index($0, "fallback") == 0 && index($0, "recovery") == 0 { match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); id = substr($0, RSTART + 22, RLENGTH - 22); top = ($0 ~ /^menuentry/) }
+    index($0, k) && id != "" { print (top || sub_id == "" ? id : sub_id ">" id); exit }
+  ' /boot/grub/grub.cfg)"
+  [ -n "$entry" ] || { echo "no GRUB entry for $PKGBASE; leaving the default alone"; exit 1; }
+  grub-set-default "$entry"
+elif command -v bootctl >/dev/null 2>&1 && [ -f "$(bootctl --print-boot-path 2>/dev/null)/loader/entries/$PKGBASE.conf" ]; then
+  bootctl set-default "$PKGBASE.conf"
+else
+  echo "no GRUB or systemd-boot entry for $PKGBASE; leaving the default alone"
+  exit 1
+fi
+rm -f "$PENDING"
+echo "$kernel ($tag) booted and sshd is up; it is now the boot default"
+BOOT_CONFIRM
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-boot-confirm.service <<'BC_SVC'
+[Unit]
+Description=Make a kernel booted once by the updater the boot default once it is up
+After=multi-user.target sshd.socket sshd.service
+ConditionPathExists=/var/lib/nuc16pro-kernel-updater/boot-pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nuc16pro-boot-confirm
+BC_SVC
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-boot-confirm.timer <<'BC_TIMER'
+[Unit]
+Description=Check a kernel booted once by the updater, 3 minutes into each boot
+
+[Timer]
+OnBootSec=3min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+BC_TIMER
+
+msg "hardware watchdog"
+# Same as the Ubuntu updater: wdat_wdt from the board's ACPI WDAT table, loaded by name early in
+# boot and fed by systemd (2 min timeout), so a hang that never panics resets the board and, after
+# a one-shot boot, comes up on the repository kernel.
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-watchdog.service <<'WDT_UNIT'
+# /etc/systemd/system/nuc16pro-watchdog.service
+# Loads the board's hardware watchdog (wdat_wdt, from the ACPI WDAT table) early in boot so
+# systemd can arm it (RuntimeWatchdogSec in system.conf.d/nuc16pro-watchdog.conf).
+# Not a modules-load.d entry: Ubuntu's kernel packages ship /lib/modprobe.d/blacklist_linux_*.conf,
+# which deny-lists every watchdog driver, and systemd-modules-load honours that list ("Module
+# 'wdat_wdt' is deny-listed (by kmod)"). An explicit modprobe by name does not, so this does.
+[Unit]
+Description=Load the ACPI WDAT hardware watchdog - ASUS NUC 16 Pro
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target
+ConditionPathExists=/sys/firmware/acpi/tables/WDAT
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe wdat_wdt
+
+[Install]
+WantedBy=sysinit.target
+WDT_UNIT
+install -Dm644 /dev/stdin /etc/systemd/system.conf.d/nuc16pro-watchdog.conf <<'WDT_CONF'
+# /etc/systemd/system.conf.d/nuc16pro-watchdog.conf
+# PID 1 feeds the hardware watchdog (wdat_wdt, loaded by nuc16pro-watchdog.service) every half timeout. If
+# the kernel or PID 1 stops for 2 minutes, the board resets; after a one-shot boot of a new
+# kernel that lands on the previous GRUB default (nuc16pro-boot-confirm). RebootWatchdogSec
+# bounds a reboot that hangs. Tested 2026-12-09: an unfed 30 s timeout reset the board.
+# A reset is a hard power-off: Docker may lose a container's writable layer ("RWLayer ... is
+# unexpectedly nil"); remove that container and let its unit recreate it.
+[Manager]
+RuntimeWatchdogSec=2min
+RebootWatchdogSec=10min
+WDT_CONF
+systemctl daemon-reload
+systemctl enable nuc16pro-boot-confirm.timer nuc16pro-watchdog.service || true
+systemctl start nuc16pro-boot-confirm.timer || true
+systemctl start nuc16pro-watchdog.service || echo "warn: wdat_wdt did not load; no hardware watchdog"
+
 msg "RDP software-Vulkan workaround (Panther Lake Xe3)"
 if systemctl cat gnome-remote-desktop.service >/dev/null 2>&1; then
   # Arch names the lavapipe ICD by architecture (lvp_icd.x86_64.json), Ubuntu does not.
@@ -1321,6 +1603,10 @@ if [ -f /etc/default/limine ] && command -v limine-update >/dev/null 2>&1; then
   esac
   limine-update
   echo "limine: entries regenerated"
+  # No boot fallback here yet: our entry is first in BOOT_ORDER, so it is the default as soon as
+  # it is installed. Limine does honour a Boot Loader Interface one-shot (LoaderEntryOneShot), but
+  # that path has not been tried on a CachyOS limine install, so it is not armed blind.
+  [ "$ARM_ONESHOT" = 1 ] && echo "warn: limine: no boot fallback; $PKGBASE boots by default from the next boot on"
 elif [ -f /etc/sdboot-manage.conf ] && command -v sdboot-manage >/dev/null 2>&1; then
   CUR="$(sed -n 's/^LINUX_OPTIONS="\(.*\)"$/\1/p' /etc/sdboot-manage.conf | tail -1)"
   NEW="$(merge_cmdline "$CUR")"
@@ -1331,11 +1617,24 @@ elif [ -f /etc/sdboot-manage.conf ] && command -v sdboot-manage >/dev/null 2>&1;
   fi
   sdboot-manage gen
   echo "systemd-boot: entries regenerated"
-  # systemd-boot otherwise picks the default by its own sort of the entry names.
-  if [ -f "$(bootctl --print-boot-path 2>/dev/null)/loader/entries/$PKGBASE.conf" ]; then
-    bootctl set-default "$PKGBASE.conf" && echo "systemd-boot default: $PKGBASE.conf"
-  else
+  # systemd-boot otherwise picks the default by its own sort of the entry names. A newly installed
+  # build boots once (set-oneshot) with the repository kernel as the default; the confirm timer
+  # makes ours the default once it is up.
+  ENTRIES="$(bootctl --print-boot-path 2>/dev/null)/loader/entries"
+  if [ ! -f "$ENTRIES/$PKGBASE.conf" ]; then
     echo "warn: no systemd-boot entry $PKGBASE.conf found; default left as it was"
+  elif [ "$ARM_ONESHOT" = 1 ] && [ -f "$ENTRIES/linux-cachyos.conf" ]; then
+    bootctl set-default linux-cachyos.conf
+    bootctl set-oneshot "$PKGBASE.conf"
+    arm_pending
+    echo "systemd-boot: booting $PKGBASE once; default stays linux-cachyos.conf until it is confirmed"
+  elif [ "$ARM_ONESHOT" = 1 ]; then
+    bootctl set-default "$PKGBASE.conf"
+    echo "warn: no linux-cachyos.conf to fall back to; $PKGBASE.conf is the default with no fallback"
+  elif [ -s "$BOOT_PENDING_FILE" ] || [ -s "$FAILED_TAG_FILE" ]; then
+    echo "systemd-boot: default left as it is (a build awaits confirmation, or the last one failed)"
+  else
+    bootctl set-default "$PKGBASE.conf" && echo "systemd-boot default: $PKGBASE.conf"
   fi
 elif [ -f /etc/default/grub ] && command -v grub-mkconfig >/dev/null 2>&1; then
   CUR="$(sed -n 's/^GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"$/\1/p' /etc/default/grub | tail -1)"
@@ -1352,15 +1651,24 @@ elif [ -f /etc/default/grub ] && command -v grub-mkconfig >/dev/null 2>&1; then
     append_line /etc/default/grub 'GRUB_DEFAULT=saved'
   fi
   grub-mkconfig -o /boot/grub/grub.cfg
-  ENTRY="$(awk -v k="vmlinuz-$PKGBASE" '
-    /^submenu /  { match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); sub_id = substr($0, RSTART + 22, RLENGTH - 22) }
-    /^[ \t]*menuentry / && index($0, "fallback") == 0 && index($0, "recovery") == 0 { match($0, /\$menuentry_id_option '"'"'[^'"'"']+/); id = substr($0, RSTART + 22, RLENGTH - 22); top = ($0 ~ /^menuentry/) }
-    index($0, k) && id != "" { print (top || sub_id == "" ? id : sub_id ">" id); exit }
-  ' /boot/grub/grub.cfg)"
-  if [ -n "$ENTRY" ]; then
-    grub-set-default "$ENTRY" && echo "grub default: $ENTRY"
-  else
+  ENTRY="$(grub_entry_id "$PKGBASE")"
+  REPO_ENTRY="$(grub_entry_id linux-cachyos)"
+  # A newly installed build boots once (grub-reboot) with the repository kernel as the default;
+  # the confirm timer makes ours the default once it is up.
+  if [ -z "$ENTRY" ]; then
     echo "warn: no grub entry for vmlinuz-$PKGBASE found; default left as it was"
+  elif [ "$ARM_ONESHOT" = 1 ] && [ -n "$REPO_ENTRY" ]; then
+    grub-set-default "$REPO_ENTRY"
+    grub-reboot "$ENTRY"
+    arm_pending
+    echo "grub: booting $PKGBASE once; default stays the repository kernel until it is confirmed"
+  elif [ "$ARM_ONESHOT" = 1 ]; then
+    grub-set-default "$ENTRY"
+    echo "warn: no repository kernel entry to fall back to; $PKGBASE is the default with no fallback"
+  elif [ -s "$BOOT_PENDING_FILE" ] || [ -s "$FAILED_TAG_FILE" ]; then
+    echo "grub: default left as it is (a build awaits confirmation, or the last one failed)"
+  else
+    grub-set-default "$ENTRY" && echo "grub default: $ENTRY"
   fi
 else
   echo "warn: no limine, systemd-boot (sdboot-manage) or grub config found; add to the kernel"
@@ -1371,6 +1679,10 @@ msg "status"
 echo "kernel package: $(pacman -Q "$PKGBASE" 2>/dev/null || echo 'not installed')"
 echo "running:        $(uname -r)"
 echo "release:        $TAG"
-if [ "$NEED_REBOOT" = 1 ]; then
+if [ "$SKIP_KERNEL" = 1 ]; then
+  echo "kernel from $TAG not installed: it failed to boot here before"
+elif [ -s "$PROVENANCE_FAILED_FILE" ]; then
+  echo "kernel from $TAG not installed: it failed the provenance check (the next run retries)"
+elif [ "$NEED_REBOOT" = 1 ]; then
   echo "reboot into $PKGBASE to finish"
 fi
