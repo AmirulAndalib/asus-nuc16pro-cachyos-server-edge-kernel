@@ -382,6 +382,8 @@ The findings, newest last:
 | [21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02) | The 37 patches taken from other kernel forks |
 | [22](docs/TUNING-FINDINGS.md#22-the-scheduler-moves-from-scx_flash-to-scx_cosmos-2026-12-04) | scx_flash to scx_cosmos, every scheduler benched, BORE dropped |
 | [23](docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04) | le9uo's clean-file floor caused boot-time OOMs; floor turned off |
+| [24](docs/TUNING-FINDINGS.md#24-is-scx_cosmos-the-best-scheduler-here-a-latency-check-and-a-head-to-head-2026-12-08) | Request latency across every scheduler, paired round-by-round verdicts |
+| [25](docs/TUNING-FINDINGS.md#25-cosmos-and-bpfland-flags-measured-bpfland-becomes-the-scheduler-2026-12-09) | cosmos and bpfland flags measured; scx_bpfland -s 20000 ships |
 
 ## Archive
 

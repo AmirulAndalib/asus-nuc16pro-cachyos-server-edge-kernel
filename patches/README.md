@@ -8,7 +8,8 @@ inside the PKGBUILD's `prepare()`.
 
 They were collected on 2026-12-02 from the kernel forks listed in
 [finding 21](../docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02), each tested on
-CachyOS 7.3.7-2 and compile-checked on the box before it was committed.
+CachyOS 7.3.7-2 and compile-checked on the box before it was committed. 0805 and 1002 were
+rebased onto 7.3.8 on 2026-12-08 and compile-checked with clang 23.
 
 ## Apply semantics
 
@@ -84,8 +85,9 @@ Test against the exact tarball the build will use (the CachyOS/linux release the
 reports):
 
 ```sh
-gh release download cachyos-7.3.7-2 --repo CachyOS/linux -p '*.tar.gz'
-tar xzf cachyos-7.3.7-2.tar.gz && cd cachyos-7.3.7-2
+tag=cachyos-7.3.8-1   # the CachyOS/linux release the build uses (drift check, BUILD_MANIFEST)
+gh release download "$tag" --repo CachyOS/linux -p '*.tar.gz'
+tar xzf "$tag.tar.gz" && cd "$tag"
 for p in $(ls ../patches/*.patch | sort -V); do patch -p1 --forward --fuzz=0 -s < "$p" || echo "FAIL $p"; done
 ```
 

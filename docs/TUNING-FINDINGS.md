@@ -1479,7 +1479,7 @@ to bpfland is the owner's call, worth revisiting if the box starts spending real
 
 Logs: `.claude/max-2026-12-08/bench-logs/` (local, not in git).
 
-## 25. Can cosmos's own flags close the gap to bpfland? (2026-12-08)
+## 25. cosmos and bpfland flags measured; bpfland becomes the scheduler (2026-12-09)
 
 The goal after section 24 was one scheduler that wins every metric. The cheapest try was cosmos
 with flags that target what bpfland does better, before any patching. `nuc16pro-bench.sh
