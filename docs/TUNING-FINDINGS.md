@@ -1579,8 +1579,19 @@ Changes:
 - **A rung that never worked.** The old `scx_bpfland -s 20000 -S` rung had been failing at
   argument parsing since bpfland 1.1.5 dropped `-S` (checked on the box).
 
-Rollback: set `default_sched = "scx_cosmos"` in `/etc/scx_loader/config.toml`, drop the
-`[scheds.scx_bpfland]` table and restart `scx_loader`. The updater writes its own config back on
-its next run, so for a lasting change, revert this commit.
+Live since 2026-12-09 on the 20261208.261 release. On the first boot after the switch,
+`scx_loader` attached `scx_bpfland -s 20000` on its first try during the container start rush:
+no loader restarts, no `cgroup_init` ENOMEM, no OOM kills.
+
+Rollback:
+
+- **For a quick test:** `scxctl start --sched cosmos --mode server`. This lasts until
+  `scx_loader` restarts.
+- **On one box:** set `default_sched = "scx_cosmos"` in `/etc/scx_loader/config.toml`, drop the
+  `[scheds.scx_bpfland]` table and restart `scx_loader`. The updater rewrites the file on its
+  next run.
+- **Lasting:** change `SCX_CFG` and the direct chain in `nuc16pro-kernel-updater.sh.in` (and
+  `scx-servermax-start.sh` on beta) back to cosmos and publish a build. Each box picks it up
+  over two updater runs: one installs the new updater, the next writes the config.
 
 Logs: `.claude/max-2026-12-08/bench-logs/cosmostune-20261208.log`, `bpfltune-20261208.log`.
