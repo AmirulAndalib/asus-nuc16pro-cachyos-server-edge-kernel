@@ -25,8 +25,22 @@ note "uptime:$(uptime -p 2>/dev/null | sed 's/^up//' || true)"
 # boot still waiting for confirmation.
 st=/var/lib/nuc16pro-kernel-updater
 [ -s "$st/failed-tag" ] && flag "release $(cat "$st/failed-tag") failed to boot; staying on $(uname -r) until a newer release (rm $st/failed-tag to retry)"
+[ -s "$st/provenance-failed" ] && flag "release $(cat "$st/provenance-failed") did not pass the provenance check; staying on $(uname -r), the updater retries it every run"
 [ -s "$st/boot-pending" ] && note "kernel booted once, awaiting confirmation: $(cat "$st/boot-pending")"
 note "kernel.panic: $(cat /proc/sys/kernel/panic) s (0 means a panic hangs instead of rebooting)"
+# Hardware watchdog (wdat_wdt from the ACPI WDAT table): systemd feeds it, so a hang that never
+# panics still resets the board.
+wd=/sys/class/watchdog/watchdog0
+if [ -e "$wd" ]; then
+  wd_id=$(cat "$wd/identity" 2>/dev/null)
+  if [ "$(cat "$wd/state" 2>/dev/null)" = active ]; then
+    note "hardware watchdog: ${wd_id:-unknown} armed, $(cat "$wd/timeout" 2>/dev/null)s timeout"
+  else
+    flag "hardware watchdog ${wd_id:-unknown} present but not armed (is RuntimeWatchdogSec set?)"
+  fi
+else
+  flag "no hardware watchdog device (systemctl status nuc16pro-watchdog.service); a hang that never panics needs a power cycle"
+fi
 # Both reported, neither flagged. The kdump reservation is RAM the box cannot use, which is
 # worth seeing on a machine whose tightest resource is memory, but keeping crash dumps on a
 # remotely administered server is an operator decision.

@@ -155,7 +155,10 @@ The kernel build verifies the source tarball against the checksum in the CachyOS
 unpacking it, keeps a 24 GB ccache and lld's ThinLTO cache between runs on the Oracle A1 build
 helper, which also takes compile jobs over distcc ([oracle/kbuild-helper](oracle/kbuild-helper/README.md);
 GitHub's cache when the helper is unreachable), and skips a version that already has a
-release unless run with `force`. A kernel that does not print `BOOT_TEST_SUCCESS` in QEMU is
+release unless run with `force`. A commit that changes only the extra patches, the config
+fragment or the build scripts still rebuilds on the next nightly run: their hash
+(`scripts/kernel-inputs-hash.sh`) is recorded as `INPUTS_SHA256` in `BUILD_MANIFEST` and
+compared with the newest release. A kernel that does not print `BOOT_TEST_SUCCESS` in QEMU is
 not released. Every third-party action is pinned to a commit SHA, and Dependabot bumps them
 weekly.
 
@@ -235,8 +238,9 @@ The timer runs it daily at 04:00. Each run:
   `nuc16pro-boot-confirm.timer`, 3 minutes into the next boot, makes the new kernel the default
   once it is running with sshd up. A kernel that panics reboots (`panic=10`) into the old
   default; its release goes into `failed-tag` and is not tried again until a newer one appears.
-  A hang that never panics still needs a power cycle (the box has no hardware watchdog), after
-  which it also comes up on the old default.
+  A hang after systemd starts resets the board through the hardware watchdog (`wdat_wdt` from
+  the ACPI WDAT table, fed by systemd, 2 minute timeout) and also comes up on the old default.
+  A hang earlier in boot still needs a power cycle.
 - Installs the health check (`nuc16pro-healthcheck.timer`, 5 minutes after boot and daily).
 - Keeps 60 run logs and 30 GRUB backups, and reboots only when it installed a new kernel.
 

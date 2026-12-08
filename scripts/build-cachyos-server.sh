@@ -16,6 +16,11 @@ CACHY_VARIANT="${CACHY_VARIANT:-linux-cachyos-server}"
 
 msg() { echo ":: $*"; }
 
+# Taken before anything else runs, from the same tree the pre-flight hashed, and written to
+# BUILD_MANIFEST so the next pre-flight can tell a patch- or config-only commit from no change.
+INPUTS_SHA256="$(bash "$WORK/scripts/kernel-inputs-hash.sh" "$WORK")"
+msg "kernel inputs sha256: ${INPUTS_SHA256}"
+
 msg "container info"
 date
 uname -a
@@ -516,6 +521,7 @@ KERNEL_VERSION=${KVER}
 PKGREL=${PKGREL}
 CACHY_COMMIT=${CACHY_COMMIT}
 CACHY_VARIANT=${CACHY_VARIANT}
+INPUTS_SHA256=${INPUTS_SHA256}
 BUILD_DATE_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 KERNEL_LOCALVERSION=-cachyos-edge-nuc16pro-servermax
 SCHEDULER=eevdf-base

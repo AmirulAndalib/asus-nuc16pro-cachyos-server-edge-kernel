@@ -336,6 +336,15 @@ elif [ -s "$FAILED_TAG_FILE" ]; then
   echo "a newer release than $(cat "$FAILED_TAG_FILE") (which failed to boot) is out; trying $TAG"
   rm -f "$FAILED_TAG_FILE"
 fi
+# provenance-failed names a release whose packages did not pass verify_provenance. Unlike
+# failed-tag it is retried on every run (a GitHub outage clears itself), and the health check
+# flags it while it stands. SKIP_REASON words the mode 3 messages further down.
+PROVENANCE_FAILED_FILE="$STATE_DIR/provenance-failed"
+PROVENANCE_FAILED=0
+SKIP_REASON="$TAG failed to boot here"
+if [ -s "$PROVENANCE_FAILED_FILE" ] && [ "$(cat "$PROVENANCE_FAILED_FILE")" != "$TAG" ]; then
+  rm -f "$PROVENANCE_FAILED_FILE"
+fi
 
 if [ "$NEED_REBOOT_ONLY" -eq 0 ]; then
   msg "downloading release assets"
@@ -368,14 +377,28 @@ if [ "$NEED_REBOOT_ONLY" -eq 0 ]; then
   msg "verifying build provenance"
   # Fail closed: nothing is installed and the running kernel stays. If the release was built by
   # build-cachyos-server-oracle.yml (disabled; no runner registered) this check rejects it, and
-  # that workflow has to be named here before it is brought back.
+  # that workflow has to be named here before it is brought back. This used to exit the whole
+  # run, which also skipped tuning, schedulers and firmware; now only the kernel is skipped
+  # (mode 3), the tag is not recorded as installed, and the next run checks it again. The build
+  # workflow deletes a release whose attestation does not verify, so a lasting failure here
+  # means something else is wrong.
   for deb in *.deb; do
     verify_provenance "$deb" build-cachyos-server.yml || {
-      echo "error: $deb from $TAG failed the provenance check; nothing installed, the next run retries"
-      exit 1
+      echo "error: $deb from $TAG failed the provenance check; kernel not installed, the next run retries"
+      PROVENANCE_FAILED=1
+      break
     }
   done
+  if [ "$PROVENANCE_FAILED" -eq 1 ]; then
+    echo "$TAG" > "$PROVENANCE_FAILED_FILE"
+    NEED_REBOOT_ONLY=3
+    SKIP_REASON="$TAG did not pass the provenance check"
+  else
+    rm -f "$PROVENANCE_FAILED_FILE"
+  fi
+fi
 
+if [ "$NEED_REBOOT_ONLY" -eq 0 ]; then
   msg "verifying package architecture"
   for deb in *.deb; do
     ARCH="$(dpkg --info "$deb" | awk '/Architecture:/ {print $2}')"
@@ -500,6 +523,53 @@ install -Dm644 /dev/stdin /etc/modules-load.d/nuc16pro-adios.conf <<'MODLOAD'
 # mq-deadline/none.
 adios
 MODLOAD
+
+# Hardware watchdog (2026-12-09). The board's ACPI WDAT table gives a real reset timer through
+# wdat_wdt, but Ubuntu deny-lists every watchdog driver for automatic loading, so
+# /dev/watchdog0 never existed and a hang that did not panic needed a power cycle. A oneshot unit
+# loads it by name early in boot (see the unit for why not modules-load.d). systemd arms it as
+# soon as the device appears, and daemon-reload applies the system.conf.d drop-in (checked on
+# systemd 259), so no reexec is needed. Not covered: a hang before systemd starts, and a kdump
+# capture that runs past the timeout (the crash kernel does not feed it, so the board resets
+# mid-dump).
+rm -f /etc/modules-load.d/nuc16pro-watchdog.conf   # an earlier attempt; deny-listed, never loaded
+install -Dm644 /dev/stdin /etc/systemd/system/nuc16pro-watchdog.service <<'WDT_UNIT'
+# /etc/systemd/system/nuc16pro-watchdog.service
+# Loads the board's hardware watchdog (wdat_wdt, from the ACPI WDAT table) early in boot so
+# systemd can arm it (RuntimeWatchdogSec in system.conf.d/nuc16pro-watchdog.conf).
+# Not a modules-load.d entry: Ubuntu's kernel packages ship /lib/modprobe.d/blacklist_linux_*.conf,
+# which deny-lists every watchdog driver, and systemd-modules-load honours that list ("Module
+# 'wdat_wdt' is deny-listed (by kmod)"). An explicit modprobe by name does not, so this does.
+[Unit]
+Description=Load the ACPI WDAT hardware watchdog - ASUS NUC 16 Pro
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target
+ConditionPathExists=/sys/firmware/acpi/tables/WDAT
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe wdat_wdt
+
+[Install]
+WantedBy=sysinit.target
+WDT_UNIT
+install -Dm644 /dev/stdin /etc/systemd/system.conf.d/nuc16pro-watchdog.conf <<'WDT_CONF'
+# /etc/systemd/system.conf.d/nuc16pro-watchdog.conf
+# PID 1 feeds the hardware watchdog (wdat_wdt, loaded by nuc16pro-watchdog.service) every half timeout. If
+# the kernel or PID 1 stops for 2 minutes, the board resets; after a one-shot boot of a new
+# kernel that lands on the previous GRUB default (nuc16pro-boot-confirm). RebootWatchdogSec
+# bounds a reboot that hangs. Tested 2026-12-09: an unfed 30 s timeout reset the board.
+# A reset is a hard power-off: Docker may lose a container's writable layer ("RWLayer ... is
+# unexpectedly nil"); remove that container and let its unit recreate it.
+[Manager]
+RuntimeWatchdogSec=2min
+RebootWatchdogSec=10min
+WDT_CONF
+systemctl daemon-reload
+systemctl enable nuc16pro-watchdog.service 2>/dev/null || true
+systemctl start nuc16pro-watchdog.service || echo "warn: wdat_wdt did not load; no hardware watchdog"
 
 # power-profiles-daemon owns scaling_governor/EPP on intel_pstate and starts after
 # our oneshot at boot, overriding it (a boot-time race). Mask it so the cpupower
@@ -1323,8 +1393,22 @@ note "uptime:$(uptime -p 2>/dev/null | sed 's/^up//' || true)"
 # boot still waiting for confirmation.
 st=/var/lib/nuc16pro-kernel-updater
 [ -s "$st/failed-tag" ] && flag "release $(cat "$st/failed-tag") failed to boot; staying on $(uname -r) until a newer release (rm $st/failed-tag to retry)"
+[ -s "$st/provenance-failed" ] && flag "release $(cat "$st/provenance-failed") did not pass the provenance check; staying on $(uname -r), the updater retries it every run"
 [ -s "$st/boot-pending" ] && note "kernel booted once, awaiting confirmation: $(cat "$st/boot-pending")"
 note "kernel.panic: $(cat /proc/sys/kernel/panic) s (0 means a panic hangs instead of rebooting)"
+# Hardware watchdog (wdat_wdt from the ACPI WDAT table): systemd feeds it, so a hang that never
+# panics still resets the board.
+wd=/sys/class/watchdog/watchdog0
+if [ -e "$wd" ]; then
+  wd_id=$(cat "$wd/identity" 2>/dev/null)
+  if [ "$(cat "$wd/state" 2>/dev/null)" = active ]; then
+    note "hardware watchdog: ${wd_id:-unknown} armed, $(cat "$wd/timeout" 2>/dev/null)s timeout"
+  else
+    flag "hardware watchdog ${wd_id:-unknown} present but not armed (is RuntimeWatchdogSec set?)"
+  fi
+else
+  flag "no hardware watchdog device (systemctl status nuc16pro-watchdog.service); a hang that never panics needs a power cycle"
+fi
 # Both reported, neither flagged. The kdump reservation is RAM the box cannot use, which is
 # worth seeing on a machine whose tightest resource is memory, but keeping crash dumps on a
 # remotely administered server is an operator decision.
@@ -2059,8 +2143,8 @@ done
 #   panic early in boot, before kdump-tools loads the crash kernel, stopped the box until someone
 #   power-cycled it; now it reboots, and after a one-shot boot of a new kernel that means GRUB
 #   falls back to the previous default (nuc16pro-boot-confirm). kdump still runs first when it
-#   is loaded. panic_on_oops is already 1, so an oops now reboots too. There is no hardware
-#   watchdog (iTCO_wdt loads but registers no device), so a hang that never panics is not covered.
+#   is loaded. panic_on_oops is already 1, so an oops now reboots too. A hang that never panics
+#   is covered by the hardware watchdog (wdat_wdt, armed by systemd; see nuc16pro-watchdog.service).
 GRUB_CMDLINE_ADD="threadirqs usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 zswap.enabled=1 zswap.shrinker_enabled=0 zswap.compressor=zstd zswap.max_pool_percent=30 mitigations=auto intel_pstate=active preempt=lazy tsc=reliable nmi_watchdog=0 panic=10"
 
 if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub; then
@@ -2128,7 +2212,7 @@ grub_entry_for() {
 }
 
 if [ "$NEED_REBOOT_ONLY" -eq 3 ]; then
-  echo "$TAG failed to boot before; GRUB left as it is"
+  echo "${SKIP_REASON}; GRUB left as it is"
   grub-editenv list || true
 else
 
@@ -2201,7 +2285,9 @@ fi
 grub-editenv list || true
 fi
 
-echo "$TAG" > "$LAST_TAG_FILE"
+# A release that failed the provenance check is not installed, so it is not recorded: a
+# same-version rebuild would otherwise read as installed next run and never be checked again.
+[ "$PROVENANCE_FAILED" -eq 1 ] || echo "$TAG" > "$LAST_TAG_FILE"
 
 msg "status"
 dpkg -l | grep -iE 'cachyos|linux-image|linux-headers' || true
@@ -2224,15 +2310,22 @@ else
 fi
 [ -r /sys/firmware/acpi/platform_profile ] && echo "platform:   $(cat /sys/firmware/acpi/platform_profile)" || true
 
-echo "installed:  $TAG"
-echo "kernel:     $TARGET_KERNEL"
+# Mode 3 skips the GRUB block, so TARGET_KERNEL is never set there; under set -u the status
+# line used to end those runs with an unbound-variable error.
+if [ "$NEED_REBOOT_ONLY" -eq 3 ]; then
+  echo "release:    $TAG (not installed: ${SKIP_REASON})"
+  echo "kernel:     $CURRENT_KERNEL (running)"
+else
+  echo "installed:  $TAG"
+  echo "kernel:     $TARGET_KERNEL"
+fi
 echo "backup:     $BACKUP_DIR"
 echo "log:        $LOG"
 
 if [ "$NEED_REBOOT_ONLY" -eq 2 ]; then
   echo "already on target kernel, tuning applied, no reboot"
 elif [ "$NEED_REBOOT_ONLY" -eq 3 ]; then
-  echo "staying on $CURRENT_KERNEL ($TAG failed to boot here), tuning applied, no reboot"
+  echo "staying on $CURRENT_KERNEL (${SKIP_REASON}), tuning applied, no reboot"
 else
   sync
   systemctl reboot
