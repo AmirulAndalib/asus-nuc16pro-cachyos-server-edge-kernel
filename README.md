@@ -262,9 +262,10 @@ A few `cgroup_init` `-ENOMEM` lines in the first seconds of boot are expected:
 scheduler:
 
 ```bash
-scxctl start --scheduler scx_cosmos --mode Server    # through scx_loader
+scxctl get                                           # what scx_loader runs now
+scxctl start --sched cosmos --mode server            # switch through scx_loader (until the next boot)
 systemctl stop scx_loader.service                    # or nuc16pro-scx-server.service, then run one by hand:
-sudo scx_bpfland -s 20000
+sudo scx_cosmos
 sudo scx_lavd                                        # topology-aware, last resort
 ```
 
