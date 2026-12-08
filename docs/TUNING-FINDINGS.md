@@ -1430,3 +1430,51 @@ and restores exactly the reclaim of the 11 clean boots.
 
 **Status.** Fixed by mechanism, not yet by observation: two OOMs in four boots cannot be cleared
 by one clean boot. The proof is the global-OOM count over the next daily reboots.
+
+2026-12-08: no global OOM in the 5 boots since the change.
+
+## 24. Is scx_cosmos the best scheduler here? A latency check and a head-to-head (2026-12-08)
+
+Section 22 picked cosmos on throughput and one HTTP-latency comparison against the fair class.
+Request latency had never been compared against the other sched_ext schedulers, so it was
+measured, on 7.3.8 under the box's normal load (92 containers), with the rule written into the
+log before the first round.
+
+**Method.** `nuc16pro-bench.sh schedlat`, then `schedh2h`. Each round runs every arm back to
+back in a rotated order, and every arm is checked to have attached before it is measured. HTTP
+latency is 1000 sequential requests to a local endpoint per sample: p50, p99, and p99 while
+`stress-ng` holds every CPU at 70% (the "busy" metric, a synthetic load, not a recorded busy hour).
+`wakelat` is wakeup latency p99. 9 rounds each.
+
+**First run (all seven arms, spread-based floor).** No arm beat cosmos by more than the gap
+between its own best and worst round, so the rule as first written confirmed cosmos. cosmos had
+the best HTTP p50 (822 µs) and p99. The fair class lost p50 by 11.6%, p2dq lost the busy tail
+3x, and cake lost wakeup p99 by 29%.
+
+**What the floor hid.** Read round by round, bpfland and cake beat cosmos on the busy tail in
+9 of 9 rounds (sign test p=0.002). The floor compares extremes across rounds, and on this box
+the rounds drift more than the effect, so a difference that holds inside every round still reads
+as noise. The harness now prints a paired win count and a one-sided sign-test p beside every
+verdict.
+
+**Head-to-head (cosmos, bpfland, cake, all nine metrics).** Rule fixed before the run: an arm
+wins or loses a metric at 8 of 9 paired rounds (p<=0.02).
+
+| Metric | bpfland vs cosmos | cake vs cosmos |
+| --- | --- | --- |
+| HTTP p50 | loses 9/9 (879 vs 827 µs) | loses 9/9 (848 vs 827 µs) |
+| HTTP p99 | 5/9, no call | 7/9, no call |
+| HTTP p99 under load | wins 9/9 (2362 vs 5000 µs) | 7/9, no call |
+| Wakeup p99 | 7/9, no call | cosmos better 7/9, no call |
+| Context switches/s | loses 9/9 (-20.5%) | 5/9 |
+| Loopback network throughput | wins 9/9 (+40%) | 5/9 |
+| Fork, CPU | no call | no call |
+| Disk | no call | wins 8/9 (+9%) |
+
+**Decision.** cosmos stays. No scheduler wins without a loss. bpfland is a real trade-off:
+about half the HTTP tail and 40% more loopback throughput when every CPU is busy, against 6%
+slower typical requests and 20% fewer context switches. Most of the box's time is at normal
+load, where cosmos is fastest. cake does not win the busy tail at 8 of 9, so it is out. Switching
+to bpfland is the owner's call, worth revisiting if the box starts spending real time CPU-bound.
+
+Logs: `.claude/max-2026-12-08/bench-logs/` (local, not in git).
