@@ -96,3 +96,7 @@ by applying with fuzz in a git tree, reading every hunk that moved, and committi
 a fresh diff. Then compile at least the touched directories with clang and
 `-march=pantherlake` before pushing. Keep upstream text byte for byte; the repo audit skips the
 em-dash check for `patches/*.patch` so vendored patches stay unedited.
+
+A push that adds, removes or edits a patch needs no forced build: the next nightly kernel build
+sees the changed `INPUTS_SHA256` (`scripts/kernel-inputs-hash.sh`) and builds. Run the workflow
+by hand to get it sooner.

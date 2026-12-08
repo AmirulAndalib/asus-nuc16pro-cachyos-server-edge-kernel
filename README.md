@@ -153,7 +153,10 @@ The kernel build verifies the source tarball against the checksum in the CachyOS
 unpacking it, keeps a 24 GB ccache and lld's ThinLTO cache between runs on the Oracle A1 build
 helper, which also takes compile jobs over distcc ([oracle/kbuild-helper](oracle/kbuild-helper/README.md);
 GitHub's cache when the helper is unreachable), and skips a version that already has a
-release unless run with `force`. A kernel that does not print `BOOT_TEST_SUCCESS` in QEMU is
+release unless run with `force`. A commit that changes only the extra patches, the config
+fragment or the build scripts still rebuilds on the next nightly run: their hash
+(`scripts/kernel-inputs-hash.sh`) is recorded as `INPUTS_SHA256` in `BUILD_MANIFEST` and
+compared with the newest release. A kernel that does not print `BOOT_TEST_SUCCESS` in QEMU is
 not released. Every third-party action is pinned to a commit SHA, and Dependabot bumps them
 weekly.
 

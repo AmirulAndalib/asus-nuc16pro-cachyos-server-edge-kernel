@@ -141,12 +141,21 @@ jobs:
           # has no pkgrel, so the newest release's BUILD_MANIFEST says which CachyOS cut it was.
           # Same comparison as version-drift-check.yml, so the two never disagree and loop.
           LATEST_TAG="$(echo "$RECENT" | grep -F "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-" | head -1 || true)"
-          BUILT_PKGREL=""
+          BUILT_MANIFEST=""
           if [ -n "$LATEST_TAG" ]; then
-            BUILT_PKGREL="$(gh release download "$LATEST_TAG" --repo "$REPO" -p BUILD_MANIFEST -O - 2>/dev/null \
-              | sed -n 's/^PKGREL=\([0-9][0-9.]*\)$/\1/p' | head -1 || true)"
+            BUILT_MANIFEST="$(gh release download "$LATEST_TAG" --repo "$REPO" -p BUILD_MANIFEST -O - 2>/dev/null || true)"
           fi
+          BUILT_PKGREL="$(printf '%s\n' "$BUILT_MANIFEST" | sed -n 's/^PKGREL=\([0-9][0-9.]*\)$/\1/p' | head -1 || true)"
           echo "CachyOS pkgrel: ${CACHY_PKGREL:-unknown}; newest release ${LATEST_TAG:-none} built pkgrel ${BUILT_PKGREL:-unknown}"
+
+          # The repo's own kernel inputs (extra patches, config fragment, build scripts). A
+          # commit that changes only those leaves the version and pkgrel alone, so without this
+          # it waited for the next upstream release. A release from before INPUTS_SHA256 existed
+          # has no value and counts as changed, once. A manifest that could not be downloaded
+          # decides nothing here, so a GitHub hiccup cannot start a rebuild.
+          INPUTS_SHA256="$(bash scripts/kernel-inputs-hash.sh .)"
+          BUILT_INPUTS="$(printf '%s\n' "$BUILT_MANIFEST" | sed -n 's/^INPUTS_SHA256=\([0-9a-f]\{64\}\)$/\1/p' | head -1 || true)"
+          echo "kernel inputs: ${INPUTS_SHA256}; newest release built ${BUILT_INPUTS:-unrecorded}"
 
           if [ "$FORCE_BUILD" = "true" ]; then
             echo "FORCE: skipping version check, building regardless"
@@ -154,6 +163,9 @@ jobs:
           elif [ -n "$LATEST_TAG" ] && [ -n "${CACHY_PKGREL:-}" ] && [ -n "$BUILT_PKGREL" ] \
                && [ "$CACHY_PKGREL" != "$BUILT_PKGREL" ]; then
             echo "BUILD: CachyOS re-cut $KVER as pkgrel $CACHY_PKGREL; the newest release is pkgrel $BUILT_PKGREL"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$LATEST_TAG" ] && [ -n "$BUILT_MANIFEST" ] && [ "$INPUTS_SHA256" != "$BUILT_INPUTS" ]; then
+            echo "BUILD: patches, config or build script changed since $LATEST_TAG"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           elif [ -n "$LATEST_TAG" ]; then
             echo "SKIP: $KVER already has a servermax release."
