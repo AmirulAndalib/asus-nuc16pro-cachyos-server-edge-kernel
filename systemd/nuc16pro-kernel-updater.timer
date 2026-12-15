@@ -1,14 +1,12 @@
 [Unit]
-Description=Check GitHub Releases for NUC 16 Pro CachyOS kernel daily at 2 PM
+Description=Check GitHub Releases for NUC 16 Pro CachyOS kernel daily at 4 AM
 
 [Timer]
-# 14:00 local: the quietest hour of the day on this box (no Plex play at 14:00
-# in 90 days of Tautulli history) and early morning for remote WireGuard users
-# in UTC+6. 04:00 local landed at 21:00 there, so a kernel reboot cut the
-# tunnel in the evening. Every CI build finishes well before: kernel 09:00 UTC
-# with the Oracle fallback at 21:00 UTC, firmware 13:00 UTC; this is 01:00 UTC
-# (02:00 in NZ winter).
-OnCalendar=*-*-* 14:00:00
+# 04:00 NZ: the household is asleep. LAN DNS activity bottoms out at 03:00-04:00
+# and no Plex play from the LAN started between 04:00 and 09:00 in 180 days.
+# Watchtower runs at 03:30 and the maintenance-reboot check at 04:30 (dockerapps).
+# Every CI build finishes before: kernel 09:00 UTC, firmware 13:00 UTC.
+OnCalendar=*-*-* 04:00:00
 Persistent=true
 RandomizedDelaySec=0
 

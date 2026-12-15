@@ -12,7 +12,7 @@
 #     or someone power-cycled a hang) and GRUB fell back to the default. The tag is recorded in
 #     failed-tag so the updater does not try it again; a newer release clears that.
 #   - running the pending kernel but sshd never comes up: nothing is promoted, so the next
-#     reboot returns to the old default. At the latest that is the daily 14:30
+#     reboot returns to the old default. At the latest that is the daily 04:30
 #     maintenance-reboot check (dockerapps), which reboots whenever boot-pending is older
 #     than 20 minutes.
 #
