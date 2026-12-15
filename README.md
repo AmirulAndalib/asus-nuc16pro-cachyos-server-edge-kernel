@@ -179,7 +179,7 @@ sudo bash -c '
   systemctl enable --now nuc16pro-kernel-updater.timer
   echo "Done. Timer status: $(systemctl is-active nuc16pro-kernel-updater.timer)"
 '
-sudo /usr/local/sbin/nuc16pro-kernel-updater.sh   # first run now instead of at 04:00
+sudo /usr/local/sbin/nuc16pro-kernel-updater.sh   # first run now instead of at 14:00
 ```
 
 For a fork, set `OWNER_REPO` in `scripts/nuc16pro-kernel-updater.sh.in` (line 4) and in the
@@ -192,7 +192,7 @@ Edit a source, re-run the assembler, and commit both; CI fails if they differ.
 
 ### What the updater does
 
-The timer runs it daily at 04:00. Each run:
+The timer runs it daily at 14:00, the box's quietest hour. Each run:
 
 - Checks build provenance before installing anything it downloads: the file's attestation must
   name this repository's build workflow for that stream, run from `master` (`gh attestation

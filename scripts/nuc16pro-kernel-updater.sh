@@ -501,6 +501,15 @@ net.core.netdev_max_backlog        = 16384
 # ip_forward is not set here: Docker enables forwarding itself for its bridges.
 net.ipv4.conf.all.rp_filter        = 2
 net.ipv4.conf.default.rp_filter    = 2
+# Same subnet on two links also means ARP flux: with arp_ignore=0 the WiFi NIC answers ARP
+# for the bond's address, so the router or a LAN client can learn the WiFi MAC for it and
+# send traffic in on wlo1, where UFW's LAN rules (bound to bond0) do not match. Answer ARP
+# only for addresses on the receiving interface, and source ARP requests from the address
+# of the interface they leave on.
+net.ipv4.conf.all.arp_ignore       = 1
+net.ipv4.conf.default.arp_ignore   = 1
+net.ipv4.conf.all.arp_announce     = 2
+net.ipv4.conf.default.arp_announce = 2
 SYSCTL
 
 # I/O scheduler: ADIOS for SSDs/NVMe, BFQ for spinning disks

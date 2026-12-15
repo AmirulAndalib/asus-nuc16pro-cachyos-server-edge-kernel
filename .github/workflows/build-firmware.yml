@@ -28,7 +28,7 @@ on:
         default: true
         type: boolean
   schedule:
-    # 13:00 UTC is 01:00-02:00 on the box, ahead of its 04:00 updater run.
+    # 13:00 UTC is 01:00-02:00 on the box, well ahead of its 14:00 updater run.
     - cron: "0 13 * * *"
 
 permissions: {}
