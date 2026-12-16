@@ -36,6 +36,7 @@ rebased onto 7.3.8 on 2026-12-08 and compile-checked with clang 23.
 | 1002 | mauri870 |
 | 12xx | pf-kernel |
 | 13xx | Linux-Tachyon (the maintained Clear Linux fork) and its kerneltoast picks |
+| 14xx | Mainline fixes for this hardware that are not in the stable branch the build uses yet |
 
 ## Current patches
 
@@ -74,6 +75,7 @@ rebased onto 7.3.8 on 2026-12-08 and compile-checked with clang 23.
 | 1308 | `_SK_MEM_PACKETS` 1024 | Fewer socket memory accounting calls |
 | 1309 | `MEMCG_CHARGE_BATCH` 127 | Fewer memcg charge round trips for containers |
 | 1310 | socket memory reclaim threshold | Stops reclaim/re-charge churn on busy sockets |
+| 1400 | iwlwifi: honor the firmware's per-channel 320 MHz bit (mainline 01d682fdd6e3, 7.4) | The BE211 runs 320 MHz on 6 GHz, and its firmware asserted on `PHY_CONTEXT_CMD` when the AP changed bandwidth; the reprobe after the assert took the box down ([finding 26](../docs/TUNING-FINDINGS.md#26-wifi-firmware-asserts-at-320-mhz-and-the-recovery-takes-the-box-down-2026-12-17)). Not in 7.3.y. Delete it when the build moves to 7.4 |
 
 The fair-class patches (0805, 0806, 1000, 1303, 1304) only act while no sched_ext scheduler is
 attached: early boot before `scx_loader` starts, and if every scheduler fails to load. With
