@@ -1596,3 +1596,35 @@ Rollback:
   over two updater runs: one installs the new updater, the next writes the config.
 
 Logs: `.claude/max-2026-12-08/bench-logs/cosmostune-20261208.log`, `bpfltune-20261208.log`.
+
+## 26. WiFi firmware asserts at 320 MHz and the recovery takes the box down (2026-12-17)
+
+Between 2026-12-16 18:10 and 2026-12-17 09:31 the box reset itself four times. Every one of those
+boots ends the same way: the AP changed its bandwidth in a beacon (`ieee80211_config_bw`),
+mac80211 rebuilt the 320 MHz channel context, the driver sent `PHY_CONTEXT_CMD`, and the BE211
+firmware (`sc-a0-wh-b0-c107`) asserted with `0x2010090C | ADVANCED_SYSASSERT`. The restart sent
+the same command and failed again (`WARNING net/mac80211/util.c:2039`), the driver reprobed the
+PCI function and reassociated, and the box died 10 to 30 seconds later with nothing more in the
+journal. One boot logged a 112 s soft lockup in `iwl_mld_low_latency_update_counters` first. Two
+other asserts (2026-12-16 19:29 and 2026-12-17 09:33) recovered and the box stayed up. A fifth
+reset, 2026-12-16 18:09, left no WiFi trace and is not explained by this.
+
+Collateral: Redis append-only files torn on each reset. `n8n-redis`, `tracearr-redis` and
+`snapotter-redis` refused to start (`Bad file format reading the append only file`) and took
+their stacks down until `redis-check-aof --fix` dropped the partial tail (14 to 742 bytes).
+
+The link ran at 320 MHz (`iw dev wlo1 info`: `width: 320 MHz` on 6 GHz). Mainline commit
+01d682fdd6e3 ("wifi: iwlwifi: honor the per-channel 320 MHz regulatory flag", 7.4) fixes a
+driver bug on exactly this path: the firmware's per-channel 320 MHz bit (BIT(12) of the MCC v8
+channel flags) was read as an unused `NVM_CHANNEL_DC_HIGH`, so cfg80211 allowed 320 MHz where
+the firmware forbids it, and the firmware asserted on `PHY_CONTEXT_CMD`. Kernel bugzilla 221675
+reproduced it on an ASUS NUC whose BIOS tables disable 320 MHz; with the fix the link stays at
+160 MHz and the asserts stop. 7.3.y does not have it, so it ships as `patches/1400`.
+
+Not yet proven here: 221675 reports assert `0x200014FC`, this box `0x2010090C`. After the patched
+kernel boots, `iw dev wlo1 info` showing `width: 160 MHz` on the same AP means the firmware
+forbids 320 MHz on this channel and the patch is doing its job. If it still says 320 MHz, the
+patch changed nothing here, and the assert plus the failed recovery go upstream as a new report
+(bugzilla 221675 and 222210 are the related ones, not duplicates).
+
+Delete `patches/1400` when the build moves to 7.4, which already contains it.

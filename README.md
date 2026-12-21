@@ -194,7 +194,7 @@ Edit a source, re-run the assembler, and commit both; CI fails if they differ.
 
 ### What the updater does
 
-The timer runs it daily at 04:00. Each run:
+The timer runs it daily at 04:00 NZ, while the household sleeps. Each run:
 
 - Checks build provenance before installing anything it downloads: the file's attestation must
   name this repository's build workflow for that stream, run from `master` (`gh attestation
@@ -389,6 +389,7 @@ The findings, newest last:
 | [23](docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04) | le9uo's clean-file floor caused boot-time OOMs; floor turned off |
 | [24](docs/TUNING-FINDINGS.md#24-is-scx_cosmos-the-best-scheduler-here-a-latency-check-and-a-head-to-head-2026-12-08) | Request latency across every scheduler, paired round-by-round verdicts |
 | [25](docs/TUNING-FINDINGS.md#25-cosmos-and-bpfland-flags-measured-bpfland-becomes-the-scheduler-2026-12-09) | cosmos and bpfland flags measured; scx_bpfland -s 20000 ships |
+| [26](docs/TUNING-FINDINGS.md#26-wifi-firmware-asserts-at-320-mhz-and-the-recovery-takes-the-box-down-2026-12-17) | WiFi firmware asserts at 320 MHz and the recovery resets the box; mainline per-channel 320 MHz fix backported |
 
 ## Archive
 

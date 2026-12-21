@@ -2,6 +2,10 @@
 Description=Check GitHub Releases for NUC 16 Pro CachyOS kernel daily at 4 AM
 
 [Timer]
+# 04:00 NZ: the household is asleep. LAN DNS activity bottoms out at 03:00-04:00
+# and no Plex play from the LAN started between 04:00 and 09:00 in 180 days.
+# Watchtower runs at 03:30 and the maintenance-reboot check at 04:30 (dockerapps).
+# Every CI build finishes before: kernel 09:00 UTC, firmware 13:00 UTC.
 OnCalendar=*-*-* 04:00:00
 Persistent=true
 RandomizedDelaySec=0
