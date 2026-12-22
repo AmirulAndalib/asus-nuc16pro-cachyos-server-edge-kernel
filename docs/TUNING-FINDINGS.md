@@ -1746,3 +1746,5 @@ the same state: 7.3.10 had been up for 34 hours with 16.8 GB in swap, 7.4 for 32
 - lld's ThinLTO cache was empty in every build: the flags were on `LDFLAGS_MODULE`, which only
   reaches the final `.ko` link, after the code exists. They are on `KBUILD_LDFLAGS` now. On
   btrfs a relink dropped from 12 s to 2 s with a byte-identical object.
+  In CI a rebuild with the same inputs compiles in 33 minutes instead of 44. lld prunes only the
+  runner's copy, so the helper caps its own at 8 GiB, newest first.
