@@ -152,7 +152,7 @@ gh attestation verify linux-image-*.deb --repo AmirulAndalib/asus-nuc16pro-cachy
 | `build-cachyos-server-oracle.yml` | Disabled | Cross-build fallback for a self-hosted Oracle A1 runner, currently offline |
 
 The kernel build verifies the source tarball against the checksum in the CachyOS PKGBUILD before
-unpacking it, keeps a 24 GB ccache and lld's ThinLTO cache between runs on the Oracle A1 build
+unpacking it, keeps a 12 GB ccache and lld's ThinLTO cache between runs on the Oracle A1 build
 helper, which also takes compile jobs over distcc ([oracle/kbuild-helper](oracle/kbuild-helper/README.md);
 GitHub's cache when the helper is unreachable), and skips a version that already has a
 release unless run with `force`. A commit that changes only the extra patches, the config

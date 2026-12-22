@@ -4,14 +4,14 @@ The Ubuntu kernel build (`build-cachyos-server.yml`) runs on a GitHub-hosted run
 helper, on an Oracle Cloud A1 box in Ashburn (4 Ampere cores, 24 GB, 4 Gbps), speeds it up in
 three ways:
 
-- **Cache store.** It keeps the full ccache and lld's ThinLTO module cache. The runner pulls the
+- **Cache store.** It keeps the full ccache and lld's ThinLTO cache. The runner pulls the
   tree as one tar stream before the build and pushes back only the new files after it. This
   replaces GitHub's cache, whose 10 GB per-repo limit made a full build evict itself (0.8% hits
   on 2026-12-02).
 - **distcc.** C compiles that miss ccache are shared between the runner's 4 cores and the
   helper's 4. Only ccache misses travel.
-- **ThinLTO cache.** Each module's machine code is generated at its final link, which ccache
-  never sees; lld reuses it for modules whose bitcode did not change.
+- **ThinLTO cache.** Machine code is generated when lld links the bitcode, which ccache never
+  sees; lld reuses it for bitcode that did not change.
 
 Without the `ORACLE_KBUILD_*` secrets, or when the box does not answer, the build runs on the
 runner alone with the GitHub cache, as before.

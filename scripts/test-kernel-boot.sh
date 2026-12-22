@@ -109,7 +109,8 @@ if grep "BOOT_TEST_SPLAT" "$BOOT_OUT" | grep -v 'WARNING:' >&2; then
   exit 1
 fi
 if grep "BOOT_TEST_SPLAT" "$BOOT_OUT"; then
-  echo "::warning title=Kernel warning in the boot test::see the BOOT_TEST_SPLAT lines in this step"
+  # The text goes into the annotation, so it can be read without the log.
+  echo "::warning title=Kernel warning in the boot test::$(grep -a '^BOOT_TEST_SPLAT' "$BOOT_OUT" | sed 's/^BOOT_TEST_SPLAT //' | tr -d '\r' | head -3 | paste -sd '|' -)"
 fi
 
 if grep -q "BOOT_TEST_SUCCESS" "$BOOT_OUT"; then
