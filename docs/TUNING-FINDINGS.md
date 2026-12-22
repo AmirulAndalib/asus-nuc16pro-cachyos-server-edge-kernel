@@ -1682,6 +1682,13 @@ CachyOS 7.4 also builds in `nap`, an experimental cpuidle governor. It registers
 below teo's 20 (patch 0801), so teo stays the default; `nap` can be tried at runtime through
 `/sys/devices/system/cpu/cpuidle/current_governor`.
 
+It was tried, twice, 9 rounds a side in mirrored blocks. The first run favoured nap: wake-up
+latency 17.9% lower (p 0.008), context switches +4.6% (0.005), page faults +2.5% (0.001), equal
+power. The rule for switching was then fixed before the second run: the wake-up gain had to repeat
+at p < 0.01, with nothing worse and load power within 2%. It did not: wake-up latency +3.0%
+(p 0.72), no metric past the bar, and 30.3 W under load against 29.2 W. teo stays. The first run
+is also a reminder that one run at p < 0.01 over eleven metrics is not proof on this box.
+
 **Bug 1: skipped patches were quiet.** The version drift check now reads `SKIPPED_PATCHES` from
 the newest release after each build and turns red. The build also separates a patch that is
 already in the tree (it reverses cleanly, `MERGED_PATCHES`) from one that needs a rebase.
