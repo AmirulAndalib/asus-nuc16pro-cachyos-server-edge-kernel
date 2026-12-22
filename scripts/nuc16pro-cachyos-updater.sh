@@ -172,14 +172,16 @@ if [ -n "${NUC16PRO_LOCAL_PKGS:-}" ]; then
   # or a machine without GitHub access) instead of the latest release.
   msg "using local packages from $NUC16PRO_LOCAL_PKGS"
   [ -f "$NUC16PRO_LOCAL_PKGS/SHA256SUMS" ] || { echo "no SHA256SUMS in $NUC16PRO_LOCAL_PKGS"; exit 1; }
-  rm -rf "$WORK_DIR/pkg" && cp -r "$NUC16PRO_LOCAL_PKGS" "$WORK_DIR/pkg"
+  rm -rf "$WORK_DIR/pkg" && cp -R "$NUC16PRO_LOCAL_PKGS" "$WORK_DIR/pkg"
   TAG="local-$(sha256sum "$WORK_DIR/pkg/SHA256SUMS" | cut -c1-12)"
   LAST_TAG=""
 else
   msg "fetching the latest CachyOS kernel release"
   fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" > "$WORK_DIR/releases.json"
   # arch-v* only: the v*, scx-* and fw-* streams in the same repository are the Ubuntu packages.
-  jq '[.[] | select(.tag_name | startswith("arch-v"))] | .[0]' "$WORK_DIR/releases.json" > "$WORK_DIR/release.json"
+  # Newest by published_at, never .[0]: GitHub orders this list by the tagged commit's date, and
+  # releases built from one commit tie and are then listed by tag name (TUNING-FINDINGS 27).
+  jq '[.[] | select(.tag_name | startswith("arch-v"))] | max_by(.published_at)' "$WORK_DIR/releases.json" > "$WORK_DIR/release.json"
   TAG="$(jq -r '.tag_name // empty' "$WORK_DIR/release.json")"
   [ -n "$TAG" ] || { echo "no arch-v* release in ${OWNER_REPO} yet"; exit 1; }
   [[ "$TAG" =~ ^arch-v[0-9A-Za-z.+_-]+$ ]] || { echo "unexpected tag '$TAG'"; exit 1; }
@@ -332,8 +334,7 @@ vm.dirty_ratio                     = 20
 # for an internet-facing box; linux-tkg sets the same as its Kconfig default.
 vm.mmap_rnd_bits                   = 32
 
-# high-load limits
-fs.file-max                        = 2097152
+# high-load limits (fs.file-max is not set: systemd already raises it to the maximum at boot)
 net.core.netdev_max_backlog        = 16384
 
 # Multi-homed box (2.5GbE bond + WiFi on the same subnet): loose reverse-path filter.

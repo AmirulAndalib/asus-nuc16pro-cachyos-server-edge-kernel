@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new LLVM release every three hours
+
+[Timer]
+OnCalendar=*-*-* 00/3:20:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

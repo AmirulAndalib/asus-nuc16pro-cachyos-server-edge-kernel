@@ -154,7 +154,7 @@ jobs:
           # run on the default branch is not registered, and workflow_run cannot resolve it.
           REGISTERED="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows" --jq '.workflows[].path')"
           for f in "$KERNEL_WORKFLOW" "$SCX_WORKFLOW"; do
-            if printf '%s\n' "$REGISTERED" | grep -qxF ".github/workflows/$f"; then
+            if grep -qxF ".github/workflows/$f" <<< "$REGISTERED"; then
               echo "ok: dispatch target $f is registered with GitHub Actions"
             else
               echo "::error title=Dispatch target unregistered::.github/workflows/$f is not registered with GitHub Actions, so gh workflow run cannot start it"
@@ -217,21 +217,29 @@ jobs:
           # always carries a stable pkgver, so comparing it to an RC build is meaningless.
           # If only RC releases existed the kernel version resolves empty and the check
           # reports drift, which is the correct loud outcome rather than a silent pass.
-          RELEASES="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName')"
+          # Rows are sorted by publish time, because gh's own order (the tagged commit's date)
+          # ties for every release built from the same commit.
+          RELEASES="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[].tagName')"
 
           OURS_KERNEL="$(printf '%s\n' "$RELEASES" \
             | sed -n 's/^v\([0-9][0-9.]*\)-cachyos.*/\1/p' | sort -V | tail -1)"
-          # gh lists releases newest first; the first scx-main-<sha> tag is the newest build.
+          # The first scx-main-<sha> tag is the newest build.
           OURS_SCX="$(printf '%s\n' "$RELEASES" \
             | sed -n 's/^scx-\(main-[0-9a-f]\{12\}\)-.*/\1/p' | head -1)"
 
           OURS_KERNEL_TAG="$(printf '%s\n' "$RELEASES" | grep -F "v${OURS_KERNEL:-__none__}-cachyos" | head -1 || true)"
           OURS_SCX_TAG="$(printf '%s\n' "$RELEASES" | grep -F "scx-${OURS_SCX:-__none__}" | head -1 || true)"
-          # The tag carries no pkgrel; the release's BUILD_MANIFEST does.
+          # The tag carries no pkgrel; the release's BUILD_MANIFEST does. It also lists the
+          # patches in patches/ that did not apply, and says if the build dropped all of them.
           OURS_PKGREL=""
+          SKIPPED=""
+          FALLBACK=""
           if [ -n "$OURS_KERNEL_TAG" ]; then
-            OURS_PKGREL="$(gh release download "$OURS_KERNEL_TAG" --repo "$GITHUB_REPOSITORY" -p BUILD_MANIFEST -O - 2>/dev/null \
-              | sed -n 's/^PKGREL=\([0-9][0-9.]*\)$/\1/p' | head -1 || true)"
+            MANIFEST="$(gh release download "$OURS_KERNEL_TAG" --repo "$GITHUB_REPOSITORY" -p BUILD_MANIFEST -O - 2>/dev/null || true)"
+            OURS_PKGREL="$(printf '%s\n' "$MANIFEST" | sed -n 's/^PKGREL=\([0-9][0-9.]*\)$/\1/p' | head -1)"
+            SKIPPED="$(printf '%s\n' "$MANIFEST" | sed -n 's/^SKIPPED_PATCHES="\([A-Za-z0-9._ -]*\)"$/\1/p' | head -1)"
+            FALLBACK="$(printf '%s\n' "$MANIFEST" | sed -n 's/^BUILD_FALLBACK=\([a-z]*\)$/\1/p' | head -1)"
           fi
 
           # CachyOS writes a .0 release as _minor=0 giving "7.3.0" while a tag may carry
@@ -265,6 +273,8 @@ jobs:
             echo "upstream_scx_date=$UPSTREAM_SCX_DATE"
             echo "ours_scx=${OURS_SCX:-none}"
             echo "ours_scx_tag=${OURS_SCX_TAG:-none}"
+            echo "skipped_patches=$SKIPPED"
+            echo "build_fallback=${FALLBACK:-unknown}"
             echo "kernel_state=$kernel_state"
             echo "scx_state=$scx_state"
           } >> "$GITHUB_OUTPUT"
@@ -370,6 +380,8 @@ jobs:
           OST: ${{ steps.resolve.outputs.ours_scx_tag }}
           KERNEL_STATE: ${{ steps.resolve.outputs.kernel_state }}
           SCX_STATE: ${{ steps.resolve.outputs.scx_state }}
+          SKIPPED: ${{ steps.resolve.outputs.skipped_patches }}
+          FALLBACK: ${{ steps.resolve.outputs.build_fallback }}
           # Empty when the trigger step was skipped: no drift, workflow_run trigger, or
           # auto_build=false on a manual run.
           KERNEL_ACTION: ${{ steps.trigger.outputs.kernel_action }}
@@ -421,6 +433,14 @@ jobs:
             echo "Newest kernel release tag: \`$OKT\`"
             echo "Newest scx release tag: \`$OST\`"
             echo "Upstream scx published: \`$USD\`"
+            echo
+            if [ "$FALLBACK" = unpatched ]; then
+              echo "The newest kernel is the plain CachyOS one: the build with patches/ failed."
+            elif [ -n "$SKIPPED" ]; then
+              echo "Patches the newest kernel was built without: \`$SKIPPED\`"
+            else
+              echo "Every patch in patches/ that this kernel still needs is applied."
+            fi
             echo
             echo "### kernel.org context (not a failure condition)"
             echo
@@ -480,6 +500,16 @@ jobs:
                 ;;
             esac
             exit 1
+          fi
+
+          # A patch that stopped applying does not hold back the kernel, so without this a release
+          # could go out missing eleven of them (7.4.0, 2026-12-22) with only a warning in the
+          # build log. Red once, when a build finishes; the cron runs only repeat the warning.
+          if [ -n "$SKIPPED" ] || [ "$FALLBACK" = unpatched ]; then
+            level=warning
+            [ "$EVENT" = 'schedule' ] || level=error
+            echo "::$level title=Kernel shipped without some patches::$OKT was built without: ${SKIPPED:-all of patches/}; rebase or delete them"
+            [ "$level" = warning ] || exit 1
           fi
 
           if [ "$KERNEL_STATE" = 'current' ] && [ "$SCX_STATE" = 'current' ]; then

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # install.sh <ci public key file> - set up the kernel build helper on the Oracle A1 host.
-# Run as root from this directory. Safe to re-run: it rebuilds the image (picking up the newest
-# LLVM release, as Dockerfile.builder does) and replaces the container. Re-run it after each LLVM
-# release, or whenever the build warns "distcc off" with a clang version mismatch.
+# Run as root from this directory. Safe to re-run: it rebuilds the image with the newest LLVM
+# release, as Dockerfile.builder does, and replaces the container. After that the timer follows
+# LLVM releases by itself; re-run this only when a file in this directory changes.
 #
 # What it creates:
 #   user kbci          no password, no shell: its key runs kbci-gate, and may open one tunnel,
@@ -11,6 +11,7 @@
 #   kbuild-helper      container: distccd + clang pinned to x86_64, no mounts, published on the
 #                      host's loopback only, restart unless-stopped
 #   /etc/kbuild-helper.version  the container's clang version line, read by the gate
+#   kbuild-helper-update.timer  runs update.sh every three hours (copies in /usr/local/lib/kbuild-helper)
 set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -53,36 +54,19 @@ EOF
 sshd -t
 systemctl reload ssh
 
-# The newest LLVM release, picked by the same filter build-cachyos-server.yml uses for the
-# builder (so run this from a full checkout), with the sha256 GitHub recorded for the arm64 archive.
+# The updater runs from these root-owned copies: the newest-release filter the workflow uses (so run
+# this from a full checkout), the image and the timer. A push to the repo changes nothing here.
 command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq >/dev/null; }
 pick=../../scripts/newest-llvm-release.jq
 [ -r "$pick" ] || { echo "missing $pick: run install.sh from a full checkout of the repo" >&2; exit 1; }
-llvm_version="" llvm_sha256=""
-read -r llvm_version llvm_sha256 < <(curl -fsSL --retry 3 \
-  'https://api.github.com/repos/llvm/llvm-project/releases?per_page=40' |
-  jq -r --arg arch ARM64 -f "$pick") || true
-[ -n "$llvm_sha256" ] || { echo "no LLVM release with a Linux-ARM64 archive and digest" >&2; exit 1; }
-echo "LLVM ${llvm_version} (sha256 ${llvm_sha256})"
+install -d -o root -g root -m 0755 /usr/local/lib/kbuild-helper
+install -o root -g root -m 0755 update.sh /usr/local/lib/kbuild-helper/update.sh
+install -o root -g root -m 0644 Dockerfile "$pick" /usr/local/lib/kbuild-helper/
+install -o root -g root -m 0644 kbuild-helper-update.service kbuild-helper-update.timer /etc/systemd/system/
 
-docker build --pull --build-arg LLVM_VERSION="$llvm_version" --build-arg LLVM_SHA256="$llvm_sha256" \
-  -t kbuild-helper:latest .
-docker rm -f kbuild-helper >/dev/null 2>&1 || true
-# Its own network, so no other container on this host shares a bridge with distccd; the
-# loopback-published port reaches it from this network's gateway, the only address it allows.
-docker network inspect kbuild-net >/dev/null 2>&1 || docker network create kbuild-net >/dev/null
-gw="$(docker network inspect kbuild-net --format '{{(index .IPAM.Config 0).Gateway}}')"
-[ -n "$gw" ] || { echo "kbuild-net has no gateway" >&2; exit 1; }
-docker run -d --name kbuild-helper --restart unless-stopped \
-  --label com.centurylinklabs.watchtower.enable=false \
-  --network kbuild-net -e KBUILD_ALLOW="${gw}/32" \
-  --cpus 4 --memory 16g --read-only --tmpfs /tmp:size=4g \
-  --cap-drop ALL --security-opt no-new-privileges \
-  -p 127.0.0.1:3632:3632 \
-  kbuild-helper:latest >/dev/null
-
+/usr/local/lib/kbuild-helper/update.sh --force
 docker exec kbuild-helper /usr/bin/clang -print-target-triple
-docker exec kbuild-helper /usr/bin/clang --version | head -1 > /etc/kbuild-helper.version
-chmod 0644 /etc/kbuild-helper.version
-cat /etc/kbuild-helper.version
+
+systemctl daemon-reload
+systemctl enable --now kbuild-helper-update.timer
 echo "kbuild-helper installed"

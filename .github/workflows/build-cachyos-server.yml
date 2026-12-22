@@ -129,12 +129,14 @@ jobs:
             exit 0
           fi
 
-          # Check 50 most recent releases (includes prereleases) for servermax tag
+          # Check 50 most recent releases (includes prereleases) for servermax tag. Sorted by
+          # publish time: gh lists by the tagged commit's date, which ties for every release
+          # built from the same commit.
           RECENT="$(gh release list \
             --repo "$REPO" \
             --limit 50 \
-            --json tagName \
-            --jq '.[].tagName' 2>/dev/null || true)"
+            --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[].tagName' 2>/dev/null || true)"
 
           # Only Panther Lake builds count: an x86-64-v3 release of the same version is the
           # previous build target and must not stop the first pantherlake build of it. The tag
@@ -583,7 +585,7 @@ jobs:
           TITLE="Linux ${KERNEL_VERSION} • CachyOS ServerMax • ASUS NUC 16 Pro • ${BUILD_DATE}"
 
           PRERELEASE_OPTS=()
-          echo "$KERNEL_VERSION" | grep -qi 'rc' && PRERELEASE_OPTS+=(--prerelease)
+          [[ "$KERNEL_VERSION" == *rc* ]] && PRERELEASE_OPTS+=(--prerelease)
 
           cat > /tmp/release-notes.md << NOTES_EOF
           ## Linux ${KERNEL_VERSION}, CachyOS ServerMax
@@ -604,6 +606,7 @@ jobs:
           - Polly loop optimiser: \`${POLLY:-absent}\`
           - Extra patches applied: \`${APPLIED_PATCHES:-none}\`
           - Extra patches skipped (no longer apply, need a rebase): \`${SKIPPED_PATCHES:-none}\`
+          - Extra patches already in this kernel (delete them): \`${MERGED_PATCHES:-none}\`
           - Timer frequency: \`${TIMER_HZ} Hz\`
           - Preemption model: \`${PREEMPT}\`
           - THP: \`${THP}\`

@@ -1,37 +1,38 @@
-From 1afdf24c7bd0c4d510d20e379e809599f1f35156 Mon Sep 17 00:00:00 2001
-From: Piotr Gorski <lucjan.lucjanov@gmail.com>
-Date: Fri, 2 Oct 2026 22:27:40 +0200
-Subject: [PATCH] sched-7.3: introduce Context-Aware Migration Balancer
- Yielding Scored Entity Selection
+From 97febe121b0feaa70483e33f5ca2233266dbc7c6 Mon Sep 17 00:00:00 2001
+From: Masahito S <firelzrd@gmail.com>
+Date: Thu, 19 Nov 2026 16:20:16 +0900
+Subject: [PATCH] 7.3.0-rc5-cambyses-v0.7.2
 
-Signed-off-by: Piotr Gorski <lucjan.lucjanov@gmail.com>
 ---
- kernel/sched/fair.c     | 156 ++++++++++++++++++++++++++++++++++++----
- kernel/sched/features.h |  39 ++++++++++
- 2 files changed, 181 insertions(+), 14 deletions(-)
+ kernel/sched/fair.c     | 207 +++++++++++++++++++++++++++++++++++++---
+ kernel/sched/features.h |  50 ++++++++++
+ 2 files changed, 243 insertions(+), 14 deletions(-)
 
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 0f2364479..e8df59f24 100644
+index 57360f5cdd..ba09ba57ea 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
-@@ -10620,6 +10620,9 @@ enum migration_type {
+@@ -10612,6 +10612,12 @@ enum migration_type {
  #define LBF_ACTIVE_LB	0x10
  #define LBF_LLC_PINNED	0x20
  #define LBF_ACTIVE_LB_LLC	0x40
 +/* This balance operation has detached at least one task. Sticky across the
 + * more_balance retries, so it reflects the whole operation, not one scan. */
 +#define LBF_MOVED	0x80
++/* sched_balance_rq() redirected this operation from a CPU the tasks could not
++ * run on to another CPU of the same group (LBF_DST_PINNED -> new_dst_cpu). */
++#define LBF_DST_REDIRECTED	0x100
  
  struct lb_env {
  	struct sched_domain	*sd;
-@@ -11296,6 +11299,62 @@ static struct task_struct *detach_one_task(struct lb_env *env)
+@@ -11288,6 +11294,103 @@ static struct task_struct *detach_one_task(struct lb_env *env)
  	return NULL;
  }
  
 +#define SCHED_CAMBYSES_AUTHOR	"Masahito Suzuki"
 +#define SCHED_CAMBYSES_PROGNAME	"Cambyses CFS Load Balancer modification"
 +
-+#define SCHED_CAMBYSES_VERSION	"0.6.0"
++#define SCHED_CAMBYSES_VERSION	"0.7.2"
 +
 +static int __init sched_cambyses_init(void)
 +{
@@ -60,21 +61,62 @@ index 0f2364479..e8df59f24 100644
 +};
 +
 +/*
++ * Whether this balance operation concedes to the cheapest candidate.
++ *
++ * Only a balance pulling into an idle CPU does: handing it work is a win even
++ * when the task overshoots, as long as the overshoot still shrinks the
++ * imbalance (see lb_cost_fits()), so conceding on the first scan that admits
++ * nothing is worth it.  A busy destination gains nothing from an overshoot but can
++ * flip the imbalance and bounce the task back, so it keeps the upstream
++ * relaxation, which concedes only after failures have been recorded.
++ *
++ * Decided from env->idle, which is fixed for the whole operation, rather than
++ * idle_cpu(env->dst_cpu), which a wakeup can change between candidates and so
++ * split one scan across both rules.  detach_tasks() needs no matching test:
++ * the concession is only ever recorded when this returns true.
++ *
++ * Not after a redirect.  When the tasks cannot run on the idle CPU that asked
++ * for them, sched_balance_rq() retries towards another CPU of its group, but
++ * env->idle still describes the CPU that asked.  The new destination is
++ * normally busy, so an overshoot there is exactly what the idle-only rule
++ * exists to prevent.
++ */
++static inline bool lb_concede_cheapest(struct lb_env *env)
++{
++	return sched_feat(LB_CONCEDE_CHEAPEST) && env->idle != __CPU_NOT_IDLE &&
++	       !(env->flags & LBF_DST_REDIRECTED);
++}
++
++/*
 + * Does moving @p, costing @cost, fit the remaining imbalance budget?
 + *
-+ * LB_STRICT_BUDGET compares directly and notes the smallest overshoot seen so
-+ * far.  Upstream instead relaxes the comparison by sd->nr_balance_failed; see
-+ * features.h for why that relaxation is unreachable while cheaper candidates
-+ * keep succeeding.
++ * With LB_CONCEDE_CHEAPEST the comparison is direct and the smallest overshoot
++ * seen so far is noted.  Upstream instead relaxes the comparison by
++ * sd->nr_balance_failed; see features.h for why that relaxation is unreachable
++ * while cheaper candidates keep succeeding.
++ *
++ * An overshoot is noted only if moving it still shrinks the imbalance:
++ * moving @cost against an imbalance I leaves |I - cost|, which is smaller
++ * than I only while cost < 2 * I.  This also rules out a bounce.  The move
++ * leaves the reverse direction an imbalance of cost - I, and pulling the
++ * same task back would need cost < 2 * (cost - I), that is cost > 2 * I.
 + */
 +static bool lb_cost_fits(struct lb_env *env, struct lb_concession *concession,
 +			 struct task_struct *p, unsigned long cost)
 +{
-+	if (!sched_feat(LB_STRICT_BUDGET))
++	if (!lb_concede_cheapest(env))
 +		return shr_bound(cost, env->sd->nr_balance_failed) <= env->imbalance;
 +
 +	if (cost <= env->imbalance)
 +		return true;
++
++	/*
++	 * cost < 2 * imbalance, written so it cannot overflow.  imbalance is
++	 * positive here (detach_tasks() stops once it is not) and cost
++	 * exceeds it, so the subtraction cannot wrap.
++	 */
++	if (cost - env->imbalance >= env->imbalance)
++		return false;
 +
 +	if (!concession->p || cost < concession->cost) {
 +		concession->p = p;
@@ -87,7 +129,7 @@ index 0f2364479..e8df59f24 100644
  /*
   * detach_tasks() -- tries to detach up to imbalance load/util/tasks from
   * busiest_rq, as part of a balancing operation within domain "sd".
-@@ -11305,8 +11364,10 @@ static struct task_struct *detach_one_task(struct lb_env *env)
+@@ -11297,8 +11400,10 @@ static struct task_struct *detach_one_task(struct lb_env *env)
  static int detach_tasks(struct lb_env *env)
  {
  	struct list_head *tasks = &env->src_rq->cfs_tasks;
@@ -99,7 +141,7 @@ index 0f2364479..e8df59f24 100644
  	int detached = 0;
  
  	lockdep_assert_rq_held(env->src_rq);
-@@ -11323,27 +11384,49 @@ static int detach_tasks(struct lb_env *env)
+@@ -11315,27 +11420,49 @@ static int detach_tasks(struct lb_env *env)
  	if (env->imbalance <= 0)
  		return 0;
  
@@ -153,7 +195,7 @@ index 0f2364479..e8df59f24 100644
  
  		if (!can_migrate_task(p, env))
  			goto next;
-@@ -11363,13 +11446,8 @@ static int detach_tasks(struct lb_env *env)
+@@ -11355,13 +11482,8 @@ static int detach_tasks(struct lb_env *env)
  			    load < 16 && !env->sd->nr_balance_failed)
  				goto next;
  
@@ -169,7 +211,7 @@ index 0f2364479..e8df59f24 100644
  				goto next;
  
  			env->imbalance -= load;
-@@ -11378,7 +11456,7 @@ static int detach_tasks(struct lb_env *env)
+@@ -11370,7 +11492,7 @@ static int detach_tasks(struct lb_env *env)
  		case migrate_util:
  			util = task_util_est(p);
  
@@ -178,7 +220,7 @@ index 0f2364479..e8df59f24 100644
  				goto next;
  
  			env->imbalance -= util;
-@@ -11404,6 +11482,7 @@ static int detach_tasks(struct lb_env *env)
+@@ -11396,6 +11518,7 @@ static int detach_tasks(struct lb_env *env)
  		detach_task(p, env);
  		list_add(&p->se.group_node, &env->tasks);
  
@@ -186,7 +228,7 @@ index 0f2364479..e8df59f24 100644
  		detached++;
  
  #ifdef CONFIG_PREEMPTION
-@@ -11428,9 +11507,58 @@ static int detach_tasks(struct lb_env *env)
+@@ -11420,9 +11543,64 @@ static int detach_tasks(struct lb_env *env)
  		if (p->sched_task_hot)
  			schedstat_inc(p->stats.nr_failed_migrations_hot);
  
@@ -202,7 +244,7 @@ index 0f2364479..e8df59f24 100644
 +	 * imbalanced_active_balance() escalates for migrate_task only, so a
 +	 * task larger than the imbalance would otherwise never move.
 +	 *
-+	 * This is the whole reason LB_STRICT_BUDGET can drop the upstream
++	 * This is the whole reason LB_CONCEDE_CHEAPEST can drop the upstream
 +	 * relaxation.  Both exist to guarantee progress; this one asks the
 +	 * candidates present rather than a domain counter that other tasks'
 +	 * successes keep resetting, and it acts on the first scan that admits
@@ -210,6 +252,12 @@ index 0f2364479..e8df59f24 100644
 +	 * relaxation raises the bar uniformly -- cost <= imbalance <<
 +	 * nr_balance_failed -- so it also tends to take the cheapest candidate
 +	 * first; what differs is when it fires, not which task it picks.)
++	 *
++	 * Unlike the relaxation, it never takes a task that would leave the
++	 * imbalance larger than it found it (lb_cost_fits() notes only
++	 * cost < 2 * imbalance).  Such a move is not progress: it flips the
++	 * imbalance and invites the reverse balance to pull a task back, and
++	 * newidle balance runs often enough to keep that going.
 +	 *
 +	 * LBF_MOVED makes it fire at most once per balance operation.  The
 +	 * source cannot have been emptied meanwhile: the entry check above
@@ -246,11 +294,19 @@ index 0f2364479..e8df59f24 100644
  	/*
  	 * Right now, this is one of only two places we collect this stat
  	 * so we can safely collect detach_one_task() stats here rather
+@@ -13854,6 +14032,7 @@ static int sched_balance_rq(int this_cpu, struct rq *this_rq,
+ 			env.dst_rq	 = cpu_rq(env.new_dst_cpu);
+ 			env.dst_cpu	 = env.new_dst_cpu;
+ 			env.flags	&= ~LBF_DST_PINNED;
++			env.flags	|= LBF_DST_REDIRECTED;
+ 			env.loop	 = 0;
+ 			env.loop_break	 = SCHED_NR_MIGRATE_BREAK;
+ 
 diff --git a/kernel/sched/features.h b/kernel/sched/features.h
-index 8f0dee8fc..814911ce9 100644
+index 8f0dee8fc4..16cc9a48b9 100644
 --- a/kernel/sched/features.h
 +++ b/kernel/sched/features.h
-@@ -126,6 +126,45 @@ SCHED_FEAT(RT_RUNTIME_SHARE, false)
+@@ -126,6 +126,56 @@ SCHED_FEAT(RT_RUNTIME_SHARE, false)
  SCHED_FEAT(LB_MIN, false)
  SCHED_FEAT(ATTACH_AGE_LOAD, true)
  
@@ -289,13 +345,24 @@ index 8f0dee8fc..814911ce9 100644
 + * first scan that admits nothing rather than once enough failures have been
 + * recorded.
 + *
-+ * Turn off to get the upstream shr_bound() relaxation.
++ * The concession is limited to overshoots that still shrink the imbalance,
++ * cost < 2 * imbalance.  A larger one would flip the imbalance and let the
++ * reverse balance pull a task straight back.  That matters most for newidle
++ * balance, which runs whenever a CPU goes idle and which upstream never
++ * relaxes at all (it does not count towards nr_balance_failed).
++ *
++ * Applies only when the balance pulls into an idle CPU (env->idle !=
++ * __CPU_NOT_IDLE).  Handing an idle CPU work is worth an overshoot; for a busy
++ * destination an overshoot can flip the imbalance and bounce the task back,
++ * so it keeps the upstream relaxation.
++ *
++ * Turn off to get the upstream shr_bound() relaxation everywhere.
 + */
-+SCHED_FEAT(LB_STRICT_BUDGET, true)
++SCHED_FEAT(LB_CONCEDE_CHEAPEST, true)
 +
  SCHED_FEAT(WA_IDLE, true)
  SCHED_FEAT(WA_WEIGHT, true)
  SCHED_FEAT(WA_BIAS, true)
 -- 
-2.56.0
+2.34.1
 

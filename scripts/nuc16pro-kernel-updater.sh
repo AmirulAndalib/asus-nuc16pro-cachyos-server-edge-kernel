@@ -117,7 +117,7 @@ purge_old_custom_kernels() {
   # RC kernels (e.g. 7.1.0-rc2) sort higher than stable (7.0.10) but are not the target.
   KEEP_TARGET=""
   for pkg in "${ALL_CUSTOM_IMG[@]}"; do
-    if echo "$pkg" | grep -qF "$target_kver"; then
+    if [[ "$pkg" == *"$target_kver"* ]]; then
       KEEP_TARGET="$pkg"
       break
     fi
@@ -138,7 +138,7 @@ purge_old_custom_kernels() {
     fi
     PKGS_TO_PURGE+=("$pkg")
     HDR="${pkg/linux-image-/linux-headers-}"
-    if dpkg -l "$HDR" 2>/dev/null | grep -q '^ii'; then
+    if dpkg -l "$HDR" 2>/dev/null | grep '^ii' >/dev/null; then
       PKGS_TO_PURGE+=("$HDR")
     fi
   done
@@ -202,14 +202,16 @@ apt-get install -y \
 
 msg "fetching latest release"
 # Use list endpoint, not /releases/latest, so RC prereleases are included.
-# This repo publishes three streams: kernels (v*), schedulers (scx-*) and firmware (fw-*). A
-# plain .[0] grabs whichever published last, and anything that is not a kernel then reads as a
-# kernel release with no linux-image asset, a hard failure every day until the next kernel
-# lands. So select kernel tags by their own prefix rather than by excluding the others.
+# This repo publishes three streams: kernels (v*), schedulers (scx-*) and firmware (fw-*), so
+# each one is selected by its own tag prefix.
+# Take the newest by published_at, never .[0]. GitHub orders this list by created_at, which is
+# the date of the tagged commit, not of the release. Every release built from one commit ties,
+# and ties are listed by tag name: scx-main-db16... stayed ahead of eight newer scx releases for
+# four days in December 2026, and v7.3.9 would sit above v7.3.10.
 # per_page=100: the default page is 30 releases, and the streams publish at very different
 # rates, so the slowest one can fall off a short first page and read as "no release found".
 fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" > "$WORK_DIR/releases.json"
-jq '[.[] | select(.tag_name | startswith("v"))] | .[0]' "$WORK_DIR/releases.json" > "$WORK_DIR/latest-release.json"
+jq '[.[] | select(.tag_name | startswith("v"))] | max_by(.published_at)' "$WORK_DIR/releases.json" > "$WORK_DIR/latest-release.json"
 
 TAG="$(jq -r '.tag_name' "$WORK_DIR/latest-release.json")"
 
@@ -294,10 +296,13 @@ NEED_REBOOT_ONLY=0
 if [ -f "$LAST_TAG_FILE" ] && [ "$(cat "$LAST_TAG_FILE")" = "$TAG" ]; then
   echo "$TAG already recorded as installed"
 
-  if echo "$CURRENT_KERNEL" | grep -q 'cachyos.*nuc16pro'; then
+  if [[ "$CURRENT_KERNEL" == *cachyos*nuc16pro* ]]; then
     echo "already running custom kernel, re-applying tuning and checking SCX"
     NEED_REBOOT_ONLY=2
-  elif dpkg -l | grep -qE '^ii[[:space:]]+linux-image-.*cachyos.*nuc16pro'; then
+  # grep >/dev/null, not grep -q, after any pipe in this script: -q exits at the first match,
+  # dpkg -l (445 KB here) then dies of SIGPIPE, and under pipefail a match reads as no match.
+  # Measured on the box: wrong 200 times out of 200, so this branch had never run.
+  elif dpkg -l | grep -E '^ii[[:space:]]+linux-image-.*cachyos.*nuc16pro' >/dev/null; then
     echo "custom kernel installed but not running, will set GRUB default and reboot"
     NEED_REBOOT_ONLY=1
   fi
@@ -306,7 +311,7 @@ fi
 # Verify the specific kernel version from this tag is actually present.
 # The state file can lie if the package was never installed or was purged.
 if [ "$NEED_REBOOT_ONLY" -ne 0 ]; then
-  if ! dpkg -l 2>/dev/null | grep -qE "^ii[[:space:]]+linux-image-${TAG_KVER}" && \
+  if ! dpkg -l 2>/dev/null | grep -E "^ii[[:space:]]+linux-image-${TAG_KVER}" >/dev/null && \
      ! compgen -G "/boot/vmlinuz-${TAG_KVER}*" >/dev/null; then
     echo "warn: state file says $TAG installed but kernel ${TAG_KVER} not found in dpkg/boot, reinstalling"
     NEED_REBOOT_ONLY=0
@@ -490,8 +495,7 @@ vm.dirty_ratio                     = 20
 # for an internet-facing box; linux-tkg sets the same as its Kconfig default.
 vm.mmap_rnd_bits                   = 32
 
-# high-load limits
-fs.file-max                        = 2097152
+# high-load limits (fs.file-max is not set: systemd already raises it to the maximum at boot)
 net.core.netdev_max_backlog        = 16384
 
 # Multi-homed box (2.5GbE bond + WiFi on the same subnet): loose reverse-path filter.
@@ -925,8 +929,9 @@ install_scx_from_release() {
 
   # Same repo as the kernel releases; filter to the scx-* tag stream since
   # /releases/latest would resolve to whichever stream published most recently.
+  # max_by(published_at), not .[0]: see the note at "fetching latest release".
   fetch "https://api.github.com/repos/${OWNER_REPO}/releases?per_page=100" | \
-    jq '[.[] | select(.tag_name | startswith("scx-"))] | .[0]' > "$scx_json"
+    jq '[.[] | select(.tag_name | startswith("scx-"))] | max_by(.published_at)' > "$scx_json"
 
   local scx_tag
   scx_tag="$(jq -r '.tag_name' "$scx_json")"
@@ -1289,7 +1294,7 @@ install_firmware_from_release() {
   local rel src dst new_rev old_rev changed=0 removed=0
 
   [ "${NUC16PRO_FIRMWARE:-1}" = 1 ] || { echo "firmware: disabled by NUC16PRO_FIRMWARE=0"; return 0; }
-  jq '[.[] | select(.tag_name | startswith("fw-"))] | .[0]' "$WORK_DIR/releases.json" > "$fw_json"
+  jq '[.[] | select(.tag_name | startswith("fw-"))] | max_by(.published_at)' "$WORK_DIR/releases.json" > "$fw_json"
   fw_tag="$(jq -r '.tag_name // empty' "$fw_json")"
   [ -n "$fw_tag" ] || { echo "firmware: no fw- release published yet"; return 0; }
   if [ -f "$FW_TAG_FILE" ] && [ "$(cat "$FW_TAG_FILE")" = "$fw_tag" ]; then
@@ -1310,11 +1315,11 @@ install_firmware_from_release() {
 
   # Accept only the two destinations this step owns, and no path that climbs out of them.
   if zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -tf - |
-       grep -vE '^lib/(firmware/((updates|intel-ucode)(/.*)?)?/?)?$' | grep -q .; then
+       grep -vE '^lib/(firmware/((updates|intel-ucode)(/.*)?)?/?)?$' | grep . >/dev/null; then
     echo "warn: firmware: $fw_tag contains paths outside lib/firmware/updates and intel-ucode"
     return 1
   fi
-  if zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -tf - | grep -qE '(^|/)\.\.(/|$)'; then
+  if zstd -dc "$dir/nuc16pro-firmware.tar.zst" | tar -tf - | grep -E '(^|/)\.\.(/|$)' >/dev/null; then
     echo "warn: firmware: $fw_tag contains a .. path"
     return 1
   fi

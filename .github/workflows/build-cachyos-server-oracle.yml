@@ -132,12 +132,13 @@ jobs:
             exit 0
           fi
 
-          # Check 50 most recent releases for servermax tag
+          # Check 50 most recent releases for servermax tag, newest published first (gh's own
+          # order is the tagged commit's date, which ties).
           RECENT="$(gh release list \
             --repo "$REPO" \
             --limit 50 \
-            --json tagName \
-            --jq '.[].tagName' 2>/dev/null || true)"
+            --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[].tagName' 2>/dev/null || true)"
 
           LATEST_TAG="$(echo "$RECENT" | grep -F "v${KVER}-cachyos-servermax-nuc16pro-pantherlake-" | head -1 || true)"
           BUILT_MANIFEST=""
@@ -374,11 +375,11 @@ jobs:
           echo "=== linux-image contents (first 30 entries) ==="
           dpkg -c "$IMG_DEB" | head -30
 
-          dpkg -c "$IMG_DEB" | grep -q '/boot/vmlinuz-' || \
+          dpkg -c "$IMG_DEB" | grep '/boot/vmlinuz-' >/dev/null || \
             { echo "error: vmlinuz missing from $IMG_DEB"; exit 1; }
-          dpkg -c "$IMG_DEB" | grep -q '/lib/modules/'  || \
+          dpkg -c "$IMG_DEB" | grep '/lib/modules/'  >/dev/null || \
             { echo "error: modules tree missing from $IMG_DEB"; exit 1; }
-          dpkg -c "$HDR_DEB" | grep -q '/usr/src/'       || \
+          dpkg -c "$HDR_DEB" | grep '/usr/src/'       >/dev/null || \
             { echo "error: headers missing from $HDR_DEB"; exit 1; }
 
           ARCH="$(dpkg --info "$IMG_DEB" | awk '/Architecture:/ {print $2}')"
@@ -432,7 +433,7 @@ jobs:
           TITLE="Linux ${KERNEL_VERSION} • CachyOS ServerMax • ASUS NUC 16 Pro • ${BUILD_DATE}"
 
           PRERELEASE_OPTS=()
-          echo "$KERNEL_VERSION" | grep -qi 'rc' && PRERELEASE_OPTS+=(--prerelease)
+          [[ "$KERNEL_VERSION" == *rc* ]] && PRERELEASE_OPTS+=(--prerelease)
 
           cat > /tmp/release-notes.md << NOTES_EOF
           ## Linux ${KERNEL_VERSION}, CachyOS ServerMax
@@ -453,6 +454,7 @@ jobs:
           - Polly loop optimiser: \`${POLLY:-absent}\`
           - Extra patches applied: \`${APPLIED_PATCHES:-none}\`
           - Extra patches skipped (no longer apply, need a rebase): \`${SKIPPED_PATCHES:-none}\`
+          - Extra patches already in this kernel (delete them): \`${MERGED_PATCHES:-none}\`
           - Timer frequency: \`${TIMER_HZ} Hz\`
           - Preemption model: \`${PREEMPT}\`
           - THP: \`${THP}\`
