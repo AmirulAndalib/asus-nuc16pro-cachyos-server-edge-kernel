@@ -257,9 +257,10 @@ fi
 # output, and under pipefail the whole pipe fails, so a match reads as "no match". On the box
 # `dpkg -l | grep -q linux-image` was wrong 200 times out of 200 (2026-12-22). Use a here-string,
 # [[ ]], or `grep ... >/dev/null`, which reads its input to the end.
+# The assembled updaters are skipped: they embed the health check, which does not set pipefail.
 hdr "no early-exit grep behind a pipe under pipefail"
 sigpipe="$({ grep -lE '^[[:space:]]*set -[a-zA-Z]*o pipefail' scripts/*.sh scripts/*.sh.in oracle/*/*.sh 2>/dev/null \
-             | grep -v '^scripts/nuc16pro-kernel-updater\.sh$'
+             | grep -vE '^scripts/nuc16pro-(kernel|cachyos)-updater\.sh$'
              printf '%s\n' .github/workflows/*.yml; } \
            | xargs grep -nE '\|[[:space:]]*grep[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*q' \
            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"

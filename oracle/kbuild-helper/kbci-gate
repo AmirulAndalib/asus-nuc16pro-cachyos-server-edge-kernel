@@ -31,7 +31,11 @@ key_of() {
 trim() {  # keep the tree within what the GitHub runner pulls and holds
   d="$CACHE_ROOT/$1"
   if [ -d "$d/ccache" ]; then
-    ccache -d "$d/ccache" --max-size 24G --cleanup >/dev/null
+    # 12G is the last two builds (5 to 6 GB each); a kernel version bump reuses under 1% of
+    # anything older. Two passes: an upload brings the runner's own size counters, which say the
+    # cache is already within its limit, so the first pass only recounts and the second deletes.
+    ccache -d "$d/ccache" --max-size 12G --cleanup >/dev/null
+    ccache -d "$d/ccache" --max-size 12G --cleanup >/dev/null
     rm -f "$d/ccache/ccache.conf"
   fi
   [ -d "$d/thinlto" ] && find -P "$d/thinlto" -xdev -type f -mtime +14 -delete
