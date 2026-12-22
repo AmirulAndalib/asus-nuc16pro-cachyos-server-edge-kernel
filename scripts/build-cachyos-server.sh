@@ -426,11 +426,19 @@ if [ "$DISTCC" = on ]; then JOBS_DEFAULT=12; else JOBS_DEFAULT=$(nproc); fi
 JOBS="${BUILD_JOBS:-$JOBS_DEFAULT}"
 echo "build jobs: ${JOBS} (nproc=$(nproc), BUILD_JOBS=${BUILD_JOBS:-unset})"
 
-# ThinLTO generates each module's machine code at its final link (scripts/Makefile.modfinal,
-# the "LD [M] *.ko" step after vmlinux), which ccache never sees. lld's own ThinLTO cache keeps
-# that code for modules whose bitcode did not change. It lives beside ccache in /kcache.
+# With ThinLTO the machine code is generated when lld links bitcode into vmlinux.o and into each
+# module's .o, which ccache never sees. lld's own ThinLTO cache keeps that code for bitcode that
+# did not change; it lives beside ccache in /kcache. Those links all read KBUILD_LDFLAGS, which
+# the top Makefile resets, so the flags are appended there. (LDFLAGS_MODULE, used until
+# 2026-12-22, only reaches the final .ko link, after the code exists: the cache stayed empty.)
 mkdir -p /kcache/thinlto
-LTO_CACHE_FLAGS="--thinlto-cache-dir=/kcache/thinlto --thinlto-cache-policy=cache_size_bytes=12g"
+LTO_CACHE_FLAGS="--thinlto-cache-dir=/kcache/thinlto --thinlto-cache-policy=cache_size_bytes=4g"
+LTO_ANCHOR='^KBUILD_LDFLAGS += -mllvm -import-instr-limit'
+if grep -q "$LTO_ANCHOR" Makefile; then
+  sed -i "/$LTO_ANCHOR/a KBUILD_LDFLAGS += \$(LTO_CACHE_FLAGS)" Makefile
+else
+  echo "::warning title=ThinLTO cache off::the LTO linker flags moved in the top Makefile; this build links without the cache"
+fi
 
 # Code generation targets the Core Ultra 7 356H itself. clang's pantherlake target enables
 # four extensions this SKU does not have (ENQCMD, PCONFIG, PREFETCHI, SGX) and omits one it
@@ -468,7 +476,7 @@ echo "polly: ${POLLY}"
 # CC                  - ccache wraps clang transparently; no cross target needed
 # KCFLAGS             - the Panther Lake code generation flags above
 # KBUILD_DEBARCH=amd64 - ensures amd64-tagged debs on the native x86-64 host
-# LDFLAGS_MODULE      - lld's ThinLTO cache for the module links (see LTO_CACHE_FLAGS)
+# LTO_CACHE_FLAGS     - lld's ThinLTO cache, read by the line added to the top Makefile above
 # DEB_BUILD_PROFILES  - skip linux-image-*-dbg: never published, and building it re-reads
 #                       every module's debug info (13 of the 2h44m on 2026-12-02)
 # KDEB_COMPRESS=zstd  - dpkg-deb compression for the packages we do ship
@@ -477,7 +485,7 @@ build_debs() {
   make ARCH=x86_64 LLVM=1 LLVM_IAS=1 \
     CC="ccache clang" \
     KCFLAGS="${CPU_CFLAGS}" \
-    LDFLAGS_MODULE="${LTO_CACHE_FLAGS}" \
+    LTO_CACHE_FLAGS="${LTO_CACHE_FLAGS}" \
     KDEB_COMPRESS=zstd \
     KBUILD_DEBARCH=amd64 \
     KDEB_PKGVERSION="${KVER}-${PKGREL}-cachyos" \
