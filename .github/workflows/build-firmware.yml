@@ -272,3 +272,31 @@ jobs:
           subject-path: |
             dist-fw/nuc16pro-firmware.tar.zst
             dist-fw/firmware-files.txt
+
+      # The box refuses any file that fails this check, and the pre-flight counts the release as
+      # built, so a bad attestation would hold the box on the old build until upstream moves.
+      # Withdrawing the release lets the next run build it again. The first bad file is enough.
+      - name: Verify provenance as the box will, withdraw the release if it fails
+        if: always() && steps.release.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for f in dist-fw/nuc16pro-firmware.tar.zst dist-fw/firmware-files.txt; do
+            n=0
+            until gh attestation verify "$f" --repo "$REPO" \
+                  --signer-workflow "$REPO/.github/workflows/build-firmware.yml" \
+                  --source-ref refs/heads/master >/dev/null; do
+              n=$((n + 1))
+              if [ "$n" -ge 5 ]; then
+                echo "::error title=Release withdrawn::$TAG deleted: no verifiable attestation for $(basename "$f"). The box would refuse it; the next run builds it again."
+                gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes
+                exit 1
+              fi
+              echo "attestation for $(basename "$f") not verifiable yet, retry $n of 4 in 30s"
+              sleep 30
+            done
+          done
+          echo "provenance verified for every asset the box installs"
