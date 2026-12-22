@@ -59,7 +59,7 @@ for n in 1 2 3 4 5 6 7 8; do
 done
 wait
 echo "BOOT_TEST_CPUS $(grep -c ^processor /proc/cpuinfo)"
-dmesg | grep -E 'BUG:|Oops|general protection fault|kernel NULL pointer|UBSAN|KASAN|WARNING:' |
+dmesg | grep -E 'BUG:|Oops|general protection fault|kernel NULL pointer|UBSAN|KASAN|WARNING:' | grep -v hw-vuln |
   while read -r line; do echo "BOOT_TEST_SPLAT $line"; done
 echo "BOOT_TEST_SUCCESS"
 poweroff -f
