@@ -103,12 +103,13 @@ echo "--- end boot output ---"
 rm -rf "$EXTRACT_DIR"
 rm -f "$INITRD_IMG"
 
-if grep "BOOT_TEST_SPLAT" "$BOOT_OUT" | grep -v 'WARNING:' >&2; then
+# -a: a stray NUL on the serial line would make grep treat the whole log as binary.
+if grep -a "BOOT_TEST_SPLAT" "$BOOT_OUT" | grep -av 'WARNING:' >&2; then
   echo "boot-test: FAILED - the kernel logged the errors above while running a simple load" >&2
   rm -f "$BOOT_OUT"
   exit 1
 fi
-if grep "BOOT_TEST_SPLAT" "$BOOT_OUT"; then
+if grep -a "BOOT_TEST_SPLAT" "$BOOT_OUT"; then
   # The text goes into the annotation, so it can be read without the log.
   echo "::warning title=Kernel warning in the boot test::$(grep -a '^BOOT_TEST_SPLAT' "$BOOT_OUT" | sed 's/^BOOT_TEST_SPLAT //' | tr -d '\r' | head -3 | paste -sd '|' -)"
 fi
