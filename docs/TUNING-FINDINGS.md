@@ -1738,6 +1738,11 @@ under load), fork, memory, network and CPU showed no clear difference. The kerne
 the same state: 7.3.10 had been up for 34 hours with 16.8 GB in swap, 7.4 for 32 minutes with
 14.2 GB, and a fresh boot has less fragmented memory, which may be part of the page fault gain.
 
+A second run on what ships (release .283, bpfland build .208, 32 minutes up) gave the same three
+gains against 7.3.10: page faults +12.1% (p 0.0004), context switches +4.8% (0.005), disk +1.0%
+(0.006). Wake-up latency came out at +5.8% with p 0.16, so a slowdown is not established. The
+newer bpfland build alone changed nothing measurable.
+
 **The build caches** had two faults of their own, found because the cache download took 25 minutes:
 
 - The helper's ccache was 34 GB against a 24 GB cap. CI uploads its own size counters, already
