@@ -82,7 +82,7 @@ jobs:
           # kernel tracks the newest CachyOS release. The label carries the commit, so a new
           # upstream commit means a new build and an unchanged one is skipped.
           SCX_FULL="$(git ls-remote https://github.com/sched-ext/scx.git refs/heads/main | cut -f1)"
-          if ! printf '%s' "$SCX_FULL" | grep -qxE '[0-9a-f]{40}'; then
+          if ! [[ "$SCX_FULL" =~ ^[0-9a-f]{40}$ ]]; then
             echo "error: could not resolve sched-ext/scx main"
             exit 1
           fi
@@ -100,13 +100,13 @@ jobs:
           RECENT="$(gh release list \
             --repo "$REPO" \
             --limit 50 \
-            --json tagName \
-            --jq '.[].tagName' 2>/dev/null || true)"
+            --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[].tagName' 2>/dev/null || true)"
 
           if [ "$FORCE_BUILD" = "true" ]; then
             echo "FORCE: skipping version check, building regardless"
             echo "skip=false" >> "$GITHUB_OUTPUT"
-          elif echo "$RECENT" | grep -q "scx-${SCX_TAG}-"; then
+          elif [[ "$RECENT" == *"scx-${SCX_TAG}-"* ]]; then
             echo "SKIP: $SCX_TAG already has a release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             {

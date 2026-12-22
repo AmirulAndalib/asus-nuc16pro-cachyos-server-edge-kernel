@@ -1627,4 +1627,80 @@ forbids 320 MHz on this channel and the patch is doing its job. If it still says
 patch changed nothing here, and the assert plus the failed recovery go upstream as a new report
 (bugzilla 221675 and 222210 are the related ones, not duplicates).
 
-Delete `patches/1400` when the build moves to 7.4, which already contains it.
+Update 2026-12-22: the owner turned WiFi off on 2026-12-17, so the box runs on the wired bond
+alone and there has been no assert since. 7.4 contains the fix and the backport is deleted. The
+question above stays open until WiFi is switched on again.
+
+## 27. The move to 7.4: eleven patches skipped, and three silent bugs (2026-12-22)
+
+CachyOS moved `linux-cachyos-server` to 7.4.0 and release .280 shipped it on 2026-12-21. It
+built, booted in QEMU and was published, without 11 of the 38 patches: le9uo, the POC selector
+and the lazy RSS counters among them. The only trace was a warning in the build log and a line
+in the release notes. The box had not installed it yet.
+
+**The patches.** Each of the 11 was checked against the `cachyos-7.4.0-1` tree, forwards and in
+reverse, and by reading the code where neither applied:
+
+| Patch | Result |
+|---|---|
+| 0100, 1400 | In mainline 7.4, deleted |
+| 0101, 0105, 0106, 0107 | In CachyOS's 7.4 tree, deleted |
+| 0700 | CachyOS carries a newer version of the MGLRU frequency guidance, deleted |
+| 0102 | Rebased: the call site moved under `swap_entry_synchronous()` |
+| 0600 | Rebased: Kconfig and `vm_swappiness` context, `isolate_folios()` after its retry rework |
+| 0805 | Replaced by the author's v3.0.2 for 7.4 |
+| 1002 | Rebased: `folio_mark_accessed_vma()` context, `zap_huge_pmd_folio()` taking the mmu_gather |
+
+For the three rebases the added and removed lines are identical to the originals; only context
+moved. 0806 went from 0.6.0 to its author's 0.7.2. Two mainline fixes merged after 7.4 were
+added for sched_ext (1400, 1401), because this box hands every task to a BPF scheduler at each
+boot. The result, 33 patches, applies at fuzz 0 with none skipped. Every hunk was checked to land
+in the function it was written for, and the touched directories were compiled with the box's
+config and clang 23.1.8 (without ThinLTO, Polly and `-march=pantherlake`, which only the CI build
+covers).
+
+Read and left out, from the 2303 commits mainline took in the week after 7.4:
+
+- Three `mm/oom_kill` fixes for a `vfork()` child being chosen as the victim (69c0f273a7a5,
+  2f7ca3c5c132, bed09e74230a). They apply, but they add accounting to fork, exec and exit for a
+  rare race, and they are tagged for stable, so 7.4.y brings them.
+- `softirq` idle detection under sched_ext (b251360cb2e6): matters with an unstable clock; the
+  box runs `tsc=reliable`.
+- int340x trip restore on resume, HFI and package thermal interrupts on kexec, the `quiet`
+  platform profile, SCHED_DEADLINE accounting, AMD and LBR perf fixes: nothing here suspends,
+  kexecs into a running system, or uses them.
+
+CachyOS 7.4 also builds in `nap`, an experimental cpuidle governor. It registers with rating 18,
+below teo's 20 (patch 0801), so teo stays the default; `nap` can be tried at runtime through
+`/sys/devices/system/cpu/cpuidle/current_governor`.
+
+**Bug 1: skipped patches were quiet.** The version drift check now reads `SKIPPED_PATCHES` from
+the newest release after each build and turns red. The build also separates a patch that is
+already in the tree (it reverses cleanly, `MERGED_PATCHES`) from one that needs a rebase.
+
+**Bug 2: "newest release" was not the newest.** The updater took the first release with the right
+tag prefix. GitHub orders the list by the date of the tagged commit, and releases built from the
+same commit are then ordered by tag name. The scheduler tags contain a commit hash, so
+`scx-main-db16...` from 2026-12-17 stayed in front of eight newer builds and the box ran old
+schedulers for four days, reporting each night that they were current. Kernels were exposed too:
+two built from one commit would put 7.3.9 ahead of 7.3.10. The updater and the workflows now
+sort by publish time.
+
+**Bug 3: a match read as a miss.** The updater sets `pipefail` and tested `dpkg -l | grep -q
+...`. `grep -q` exits at the first match, `dpkg -l` (445 KB on this box) dies of SIGPIPE, and the
+pipe reports failure. Measured on the box: wrong 200 times out of 200, against 0 with
+`grep ... >/dev/null`. The branch that boots an installed kernel the box is not running had
+therefore never run, and the firmware step's check for paths outside its two directories could
+have passed a large bad archive (the provenance check runs before it, so nothing did).
+
+`scripts/repo-audit.sh` now fails on bugs 2 and 3, and on a patch without a row in
+`patches/README.md`; run against the tree before this change, all three checks fail.
+
+**Config.** Four lines of `servermax.config` did nothing: `NFT_CHAIN_NAT` and
+`SND_SOC_SOF_INTEL_SOUNDWIRE_LINK` do not exist, `THUNDERBOLT` has been `USB4` for years, and
+`IWLMEI` depends on `BROKEN`. They are gone (`NFT_NAT` is asked for by its real name), and the
+build now names any fragment line the kernel ignored.
+
+**The build helper** had been left on clang 23.1.7 when 23.1.8 came out, so distcc switched
+itself off for .280. It now follows LLVM releases on its own (`oracle/kbuild-helper/update.sh`,
+every three hours).

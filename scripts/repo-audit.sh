@@ -207,7 +207,7 @@ else
   printf '%s\n' "$boolcmp" | sed 's/^/        /'
 fi
 
-# ---------------------------------------------------------------- 10. markdown links
+# ---------------------------------------------------------------- 11. markdown links
 hdr "markdown links and anchors"
 if command -v python3 >/dev/null 2>&1; then
   if python3 - <<'PY'
@@ -250,6 +250,59 @@ print('\n'.join(bad) or f'checked {checked} internal links')
 sys.exit(1 if bad else 0)
 PY
   then pass "every internal markdown link and anchor resolves"; else fail "broken markdown link or anchor"; fi
+fi
+
+# ---------------------------------------------------------------- 12. pipefail and grep -q
+# grep -q exits at its first match. The command feeding it then dies of SIGPIPE if it still has
+# output, and under pipefail the whole pipe fails, so a match reads as "no match". On the box
+# `dpkg -l | grep -q linux-image` was wrong 200 times out of 200 (2026-12-22). Use a here-string,
+# [[ ]], or `grep ... >/dev/null`, which reads its input to the end.
+hdr "no early-exit grep behind a pipe under pipefail"
+sigpipe="$({ grep -lE '^[[:space:]]*set -[a-zA-Z]*o pipefail' scripts/*.sh scripts/*.sh.in oracle/*/*.sh 2>/dev/null \
+             | grep -v '^scripts/nuc16pro-kernel-updater\.sh$'
+             printf '%s\n' .github/workflows/*.yml; } \
+           | xargs grep -nE '\|[[:space:]]*grep[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*q' \
+           | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+if [ -z "$sigpipe" ]; then
+  pass "no pipe into grep -q in a script that sets pipefail"
+else
+  fail "a pipe into grep -q can report a match as a miss under pipefail:"
+  printf '%s\n' "$sigpipe" | sed 's/^/        /'
+fi
+
+# ---------------------------------------------------------------- 13. newest release by date
+# GitHub lists releases by the tagged commit's date. Releases built from one commit tie and are
+# then listed by tag name, so "the first one" is not the newest: the box stayed on an scx build
+# from 2026-12-17 while eight newer ones were out. Sort by the publish time.
+hdr "newest release is picked by publish time"
+order="$({ grep -nE 'startswith\("[a-z-]+"\)\)\] *\| *\.\[0\]' scripts/*.sh.in scripts/*.sh
+           grep -nE -A4 'gh release list' .github/workflows/*.yml \
+             | grep -E -- '--jq' | grep -v 'sort_by(\.publishedAt)'; } || true)"
+if [ -z "$order" ]; then
+  pass "every release list is ordered by publish time before one is picked"
+else
+  fail "release taken in GitHub's list order:"
+  printf '%s\n' "$order" | sed 's/^/        /'
+fi
+
+# ---------------------------------------------------------------- 14. patches documented
+hdr "patches match their documentation"
+n_patches="$(find patches -maxdepth 1 -name '*.patch' | wc -l | tr -d ' ')"
+undocumented=""
+while IFS= read -r num; do
+  # A table row is "| 0102 |" or a range, "| 1300-1302 |".
+  awk -F'|' -v n="$num" '
+    /^\| [0-9]{4}(-[0-9]{4})? \|/ { gsub(/ /, "", $2); split($2, r, "-"); if (r[2] == "") r[2] = r[1]
+      if (n + 0 >= r[1] + 0 && n + 0 <= r[2] + 0) found = 1 }
+    END { exit !found }' patches/README.md || undocumented="$undocumented $num"
+done < <(find patches -maxdepth 1 -name '*.patch' -printf '%f\n' | cut -c1-4 | sort -u)
+readme_count="$(sed -n 's/^| Extra patches | \([0-9]*\) from .*/\1/p' README.md)"
+if [ -n "$undocumented" ]; then
+  fail "patches without a row in patches/README.md:$undocumented"
+elif [ "$readme_count" != "$n_patches" ]; then
+  fail "README.md says ${readme_count:-no number of} extra patches, patches/ holds $n_patches"
+else
+  pass "all $n_patches patches have a row in patches/README.md and README.md counts them"
 fi
 
 # ---------------------------------------------------------------- summary

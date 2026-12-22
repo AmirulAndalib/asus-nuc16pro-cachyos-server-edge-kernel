@@ -80,14 +80,16 @@ jobs:
           echo "sof-bin:         $SOF_TAG"
           echo "fingerprint:     $WANT"
 
-          TAGS="$(gh release list --repo "$REPO" --limit 100 --json tagName --jq '.[].tagName')"
+          # Newest published first; gh's own order is the tagged commit's date, which ties.
+          TAGS="$(gh release list --repo "$REPO" --limit 100 --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[].tagName')"
 
           # The updater picks its kernel release by tag. Updaters from before 2026-11-30 took
           # "newest release that is not scx-*", so an fw- release would read to them as a kernel
           # release with no image and fail every run. Publish only once the newest kernel
           # release ships an updater that selects kernel tags by their v prefix: that is the
           # copy every box installs at its next run.
-          KTAG="$(printf '%s\n' "$TAGS" | grep -m1 '^v' || true)"
+          KTAG="$(grep -m1 '^v' <<< "$TAGS" || true)"
           SAFE=false
           if [ -n "$KTAG" ]; then
             tmp="$(mktemp -d)"
@@ -100,7 +102,7 @@ jobs:
           echo "newest kernel release ${KTAG:-none} ships an fw-aware updater: $SAFE"
 
           HAVE=""
-          FTAG="$(printf '%s\n' "$TAGS" | grep -m1 '^fw-' || true)"
+          FTAG="$(grep -m1 '^fw-' <<< "$TAGS" || true)"
           if [ -n "$FTAG" ]; then
             tmp="$(mktemp -d)"
             gh release download "$FTAG" --repo "$REPO" -p MANIFEST -D "$tmp" 2>/dev/null || true

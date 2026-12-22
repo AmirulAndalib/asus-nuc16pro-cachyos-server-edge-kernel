@@ -21,8 +21,8 @@ with the measurements behind it, is in [`docs/TUNING-FINDINGS.md`](docs/TUNING-F
 
 **Reading the badges.** *latest build* should equal *upstream cachyos*, the version in the
 `linux-cachyos-server` PKGBUILD, which is the only one this pipeline builds. *version drift*
-turns red only when a release is still missing after a build ran; on finding drift it starts
-the build that clears it ([findings 14 and 15](docs/TUNING-FINDINGS.md#15-drift-check-now-clears-the-drift-and-the-ci-got-its-own-ci-2026-09-17)).
+turns red when a release is still missing after a build ran, or when the newest kernel shipped
+without some of its patches; on finding drift it starts the build that clears it ([findings 14 and 15](docs/TUNING-FINDINGS.md#15-drift-check-now-clears-the-drift-and-the-ci-got-its-own-ci-2026-09-17)).
 *kernel.org stable* is context: CachyOS usually trails it by a patch release.
 
 ## Target system
@@ -51,7 +51,7 @@ Rows with a link are backed by a measurement in the findings.
 | Setting | Value |
 | ------- | ----- |
 | Base | CachyOS `linux-cachyos-server`, EEVDF as the fair class, the fallback when no sched_ext scheduler is attached |
-| Extra patches | 37 from zen, XanMod, Clear Linux/Tachyon, sirlucjan, mauri870 and pf-kernel, listed in [patches/README.md](patches/README.md). Each one applies at fuzz 0 or is skipped and reported; a patched build that fails to compile falls back to CachyOS's own tree ([finding 21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02)) |
+| Extra patches | 33 from zen, XanMod, Clear Linux/Tachyon, sirlucjan, firelzrd, mauri870, pf-kernel and mainline, listed in [patches/README.md](patches/README.md). Each one applies at fuzz 0 or is skipped and turns the drift check red; a patched build that fails to compile falls back to CachyOS's own tree ([finding 21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02)) |
 | Compiler | Clang + LLD, `-O3`, ThinLTO, LLVM Polly when the CI clang has it ([finding 18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
 | CPU target | `-march=pantherlake -mno-enqcmd -mno-pconfig -mno-prefetchi -mno-sgx -mwbnoinvd`, the same feature set as `-march=native` on this CPU; Kconfig floor x86-64-v3 ([finding 19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30)) |
 | Timer | 100 Hz |
@@ -65,7 +65,7 @@ Rows with a link are backed by a measurement in the findings.
 | Setting | Value |
 | ------- | ----- |
 | THP | `always`, defrag `defer+madvise`, plus mTHP orders 16k/32k/64k ([measured](docs/TUNING-FINDINGS.md#multi-size-thp-mthp-the-biggest-single-win)); `shrink_underused=1` |
-| MGLRU | Fully enabled (`0x0007`), with zen's frequency-guided promotion (MGLRU-FG v4) |
+| MGLRU | Fully enabled (`0x0007`), with frequency-guided promotion (MGLRU-FG, part of CachyOS's tree since 7.4) |
 | Working set | le9uo protection on for anon only: once anon pages are under 15% of RAM, none are swapped out (`vm.anon_min_ratio=15`). Its clean-file floor is off (`vm.clean_min_ratio=0`, `vm.clean_low_ratio=0`): at 15% it caused boot-time OOMs with free swap ([finding 23](docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04)) |
 | zswap | zstd, zsmalloc, 30% pool ceiling, shrinker off ([measured](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
 | KSM, DAMON reclaim | Off ([measured](docs/TUNING-FINDINGS.md#tested-and-rejected)) |
@@ -382,12 +382,13 @@ The findings, newest last:
 | [18](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13) | zswap writeback, `-O2` builds, the cooling limit, a self-updating updater |
 | [19](docs/TUNING-FINDINGS.md#19-panther-lake-code-generation-and-a-driver-patch-triage-2026-11-30) | Panther Lake code generation, the driver patch triage, firmware from upstream |
 | [20](docs/TUNING-FINDINGS.md#20-why-the-box-is-set-up-the-way-it-is-moved-from-the-readme-2026-11-30) | The reasoning behind the settings listed above |
-| [21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02) | The 37 patches taken from other kernel forks |
+| [21](docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02) | The patches taken from other kernel forks |
 | [22](docs/TUNING-FINDINGS.md#22-the-scheduler-moves-from-scx_flash-to-scx_cosmos-2026-12-04) | scx_flash to scx_cosmos, every scheduler benched, BORE dropped |
 | [23](docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04) | le9uo's clean-file floor caused boot-time OOMs; floor turned off |
 | [24](docs/TUNING-FINDINGS.md#24-is-scx_cosmos-the-best-scheduler-here-a-latency-check-and-a-head-to-head-2026-12-08) | Request latency across every scheduler, paired round-by-round verdicts |
 | [25](docs/TUNING-FINDINGS.md#25-cosmos-and-bpfland-flags-measured-bpfland-becomes-the-scheduler-2026-12-09) | cosmos and bpfland flags measured; scx_bpfland -s 20000 ships |
-| [26](docs/TUNING-FINDINGS.md#26-wifi-firmware-asserts-at-320-mhz-and-the-recovery-takes-the-box-down-2026-12-17) | WiFi firmware asserts at 320 MHz and the recovery resets the box; mainline per-channel 320 MHz fix backported |
+| [26](docs/TUNING-FINDINGS.md#26-wifi-firmware-asserts-at-320-mhz-and-the-recovery-takes-the-box-down-2026-12-17) | WiFi firmware asserts at 320 MHz and the recovery resets the box; fixed in 7.4 |
+| [27](docs/TUNING-FINDINGS.md#27-the-move-to-74-eleven-patches-skipped-and-three-silent-bugs-2026-12-22) | The move to 7.4: 11 patches skipped quietly, a release list in the wrong order, `grep -q` under `pipefail` |
 
 ## Archive
 
