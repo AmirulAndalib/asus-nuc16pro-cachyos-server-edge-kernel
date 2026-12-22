@@ -1,12 +1,12 @@
 # kbuild-helper: the Oracle A1 (arm64) side of the kernel build's distcc.
 #
 # It compiles C for the GitHub-hosted builder and holds nothing else: no cache, no mounts.
-# install.sh publishes its port on the host's loopback only; the builder reaches it through an
+# update.sh publishes its port on the host's loopback only; the builder reaches it through an
 # ssh tunnel that the CI key is allowed to open and nothing more. The compiler is the arm64 build
-# of the same LLVM release Dockerfile.builder uses (install.sh resolves the newest release the
+# of the same LLVM release Dockerfile.builder uses (update.sh resolves the newest release the
 # same way the workflow does), and LLVM's release binaries print the same version line on both
 # architectures. The builder checks that line on every run and stops using distcc if the two
-# ever differ, for example in the hours between a new LLVM release and the next install.sh run.
+# ever differ, for example in the hours between a new LLVM release and the next update.sh run.
 FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -50,11 +50,11 @@ RUN set -e; real="$(readlink -f /opt/llvm/bin/clang)"; \
     done; \
     /usr/bin/clang -print-target-triple | grep -q '^x86_64'
 
-# Watchtower on this host updates containers by itself; this one is rebuilt by install.sh so it
+# Watchtower on this host updates containers by itself; this one is rebuilt by update.sh so it
 # stays in step with the builder image.
 LABEL com.centurylinklabs.watchtower.enable="false"
 
-# install.sh puts this container on its own docker network and passes that network's gateway
+# update.sh puts this container on its own docker network and passes that network's gateway
 # as KBUILD_ALLOW: the published loopback port arrives from there and nothing else may connect,
 # so the host's other containers cannot reach distccd. The box exists for this, so no nice and
 # 8 jobs on its 4 cores (the builder sends 8): queued work hides the network round trip.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the kernel build helper to the newest LLVM release
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/kbuild-helper/update.sh
+TimeoutStartSec=30min
