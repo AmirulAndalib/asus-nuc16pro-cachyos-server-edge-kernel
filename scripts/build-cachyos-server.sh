@@ -142,7 +142,7 @@ for i in "${!SOURCE_ITEMS[@]}"; do
   esac
   for algo in b2 sha512 sha256; do
     sum="$(_pkgbuild_subshell "printf '%s' \"\${${algo}sums[$i]:-}\"" | tr -d $'\n')"
-    if printf '%s' "$sum" | grep -qE '^[0-9a-f]{64,128}$'; then
+    if [[ "$sum" =~ ^[0-9a-f]{64,128}$ ]]; then
       TARBALL_SUM="$sum"
       TARBALL_SUM_TOOL="${algo}sum"
       break
@@ -216,21 +216,27 @@ msg "applying custom patches"
 # They are performance patches, so one that no longer applies is skipped, not fatal: a stable
 # point release that shifts a context line must not hold back a security kernel on a box that
 # faces the internet. A dry run first means a skipped patch never leaves half its hunks behind.
-# Skips are warned in the CI log and recorded in BUILD_MANIFEST and the release notes.
+# Skips are warned in the CI log and recorded in BUILD_MANIFEST and the release notes, and
+# version-drift-check.yml turns red on them. A patch whose exact change is already in the tree
+# (it reverses cleanly) has been merged upstream: nothing is missing, the file can be deleted.
 SKIPPED_PATCHES=""
 APPLIED_PATCHES=""
+MERGED_PATCHES=""
 while IFS= read -r -d '' patch_file; do
   name="$(basename "$patch_file")"
   if patch -p1 --forward --fuzz=0 --dry-run -s < "$patch_file" >/dev/null 2>&1; then
     echo "  -> $name"
     patch -p1 --forward --fuzz=0 -s < "$patch_file"
     APPLIED_PATCHES="${APPLIED_PATCHES:+$APPLIED_PATCHES }$name"
+  elif patch -p1 -R --fuzz=0 --dry-run -s < "$patch_file" >/dev/null 2>&1; then
+    echo "::notice title=Patch already merged::$name is already in this kernel; delete it"
+    MERGED_PATCHES="${MERGED_PATCHES:+$MERGED_PATCHES }$name"
   else
     echo "::warning title=Patch skipped::$name does not apply to this kernel; rebase it"
     SKIPPED_PATCHES="${SKIPPED_PATCHES:+$SKIPPED_PATCHES }$name"
   fi
 done < <(find /work/patches -maxdepth 1 -name '*.patch' -type f -print0 | sort -zV)
-echo "custom patches: done (skipped: ${SKIPPED_PATCHES:-none})"
+echo "custom patches: done (skipped: ${SKIPPED_PATCHES:-none}; already merged: ${MERGED_PATCHES:-none})"
 
 # Diagnostics only: make scripts/gen-btf.sh name the tool that fails (see the helper).
 bash /work/scripts/nuc16pro-trace-gen-btf.sh .
@@ -260,6 +266,19 @@ chmod +x ./scripts/kconfig/merge_config.sh
 
 msg "olddefconfig"
 make ARCH=x86_64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+# merge_config.sh -m does not check its result, so a symbol that upstream renamed, dropped or
+# made depend on something else would sit in the fragment doing nothing. Name each one.
+while IFS= read -r line; do
+  case "$line" in
+    CONFIG_*=*)                sym="${line%%=*}"; want="${line#*=}" ;;
+    "# CONFIG_"*" is not set") sym="${line#\# }"; sym="${sym%% *}"; want=n ;;
+    *) continue ;;
+  esac
+  got="$(sed -n "s/^${sym}=//p" .config)"
+  [ "${got:-n}" = "$want" ] ||
+    echo "::notice title=Config line ignored::$sym is ${got:-n}, servermax.config asks for $want"
+done < /tmp/servermax.config
 
 msg "verifying critical config options"
 FAILED=0
@@ -356,7 +375,6 @@ _warn_ym CONFIG_DRM_XE
 _warn_ym CONFIG_DRM_I915
 _warn_ym CONFIG_IGC
 _warn_ym CONFIG_DRM_ACCEL_IVPU
-_warn_ym CONFIG_IWLMEI
 _warn_ym CONFIG_INTEL_UNCORE_FREQ_CONTROL
 _warn_ym CONFIG_INTEL_SPEED_SELECT_INTERFACE
 _warn_ym CONFIG_NET_SCH_MULTIQ
@@ -372,7 +390,7 @@ echo "critical config ok"
 
 msg "config summary"
 grep -E \
-  'CONFIG_HZ=|CONFIG_HZ_100|CONFIG_PREEMPT|CONFIG_CC_IS_CLANG|CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE|CONFIG_X86_64_VERSION=|CONFIG_LTO_CLANG_THIN|CONFIG_TRANSPARENT_HUGEPAGE=|CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS|CONFIG_DEFAULT_TCP_CONG|CONFIG_TCP_CONG_BBR=|CONFIG_DRM_XE=|CONFIG_DRM_I915=|CONFIG_IGC=|CONFIG_DRM_ACCEL_IVPU=|CONFIG_IWLWIFI=|CONFIG_IWLMVM=|CONFIG_IWLMEI=|CONFIG_NET_SCH_FQ=|CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS=|CONFIG_VETH=|CONFIG_BRIDGE=|CONFIG_BPF=|CONFIG_BPF_JIT=|CONFIG_DEBUG_INFO_BTF=|CONFIG_SCHED_CLASS_EXT=|CONFIG_ZSWAP=|CONFIG_IOSCHED_ADIOS=|CONFIG_RCU_LAZY=|CONFIG_INTEL_UNCORE_FREQ_CONTROL=' \
+  'CONFIG_HZ=|CONFIG_HZ_100|CONFIG_PREEMPT|CONFIG_CC_IS_CLANG|CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE|CONFIG_X86_64_VERSION=|CONFIG_LTO_CLANG_THIN|CONFIG_TRANSPARENT_HUGEPAGE=|CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS|CONFIG_DEFAULT_TCP_CONG|CONFIG_TCP_CONG_BBR=|CONFIG_DRM_XE=|CONFIG_DRM_I915=|CONFIG_IGC=|CONFIG_DRM_ACCEL_IVPU=|CONFIG_IWLWIFI=|CONFIG_IWLMVM=|CONFIG_NET_SCH_FQ=|CONFIG_LOCALVERSION|CONFIG_OVERLAY_FS=|CONFIG_VETH=|CONFIG_BRIDGE=|CONFIG_BPF=|CONFIG_BPF_JIT=|CONFIG_DEBUG_INFO_BTF=|CONFIG_SCHED_CLASS_EXT=|CONFIG_ZSWAP=|CONFIG_IOSCHED_ADIOS=|CONFIG_RCU_LAZY=|CONFIG_INTEL_UNCORE_FREQ_CONTROL=' \
   .config || true
 
 msg "build"
@@ -556,6 +574,7 @@ USB_AUTOSUSPEND=disabled
 APPLIED_PATCHES="${APPLIED_PATCHES}"
 BUILD_FALLBACK=${BUILD_FALLBACK}
 SKIPPED_PATCHES="${SKIPPED_PATCHES}"
+MERGED_PATCHES="${MERGED_PATCHES}"
 MANIFEST
 
 cat BUILD_MANIFEST

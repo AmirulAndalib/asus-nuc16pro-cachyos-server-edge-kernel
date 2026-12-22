@@ -74,20 +74,18 @@ Cc: Josef Bacik <josef@toxicpanda.com>
 Cc: Kairui Song <ryncsn@gmail.com>
 Cc: <stable@vger.kernel.org>
 
- mm/memory.c |   16 +++++++++++++---
- 1 file changed, 13 insertions(+), 3 deletions(-)
-
 (cherry picked from commit 0e17c829cdaa4f6d6b9d213c8459717b97332feb)
 Signed-off-by: Steven Barrett <steven@liquorix.net>
+Rebased onto CachyOS 7.4.0: do_swap_page() tests swap_entry_synchronous() above the call.
 ---
  mm/memory.c | 16 +++++++++++++---
  1 file changed, 13 insertions(+), 3 deletions(-)
 
 diff --git a/mm/memory.c b/mm/memory.c
-index 8b0c2c735..e8a47cbcb 100644
+index 1618efc68..94b0b1921 100644
 --- a/mm/memory.c
 +++ b/mm/memory.c
-@@ -4792,7 +4792,8 @@ static inline unsigned long thp_swap_suitable_orders(pgoff_t swp_offset,
+@@ -4892,7 +4892,8 @@ static inline unsigned long thp_swap_suitable_orders(pgoff_t swp_offset,
  	return orders;
  }
  
@@ -97,7 +95,7 @@ index 8b0c2c735..e8a47cbcb 100644
  {
  	struct vm_area_struct *vma = vmf->vma;
  	unsigned long orders;
-@@ -4817,6 +4818,14 @@ static unsigned long thp_swapin_suitable_orders(struct vm_fault *vmf)
+@@ -4917,6 +4918,14 @@ static unsigned long thp_swapin_suitable_orders(struct vm_fault *vmf)
  	if (!zswap_never_enabled())
  		return 0;
  
@@ -112,7 +110,7 @@ index 8b0c2c735..e8a47cbcb 100644
  	entry = softleaf_from_pte(vmf->orig_pte);
  	/*
  	 * Get a list of all the (large) orders below PMD_ORDER that are enabled
-@@ -4853,7 +4862,8 @@ static unsigned long thp_swapin_suitable_orders(struct vm_fault *vmf)
+@@ -4953,7 +4962,8 @@ static unsigned long thp_swapin_suitable_orders(struct vm_fault *vmf)
  	return orders;
  }
  #else /* !CONFIG_TRANSPARENT_HUGEPAGE */
@@ -122,15 +120,12 @@ index 8b0c2c735..e8a47cbcb 100644
  {
  	return 0;
  }
-@@ -4965,7 +4975,7 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
- 		/* Swapin bypasses readahead for SWP_SYNCHRONOUS_IO devices */
- 		if (data_race(si->flags & SWP_SYNCHRONOUS_IO))
+@@ -5094,7 +5104,7 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
+ 		/* Swapin bypasses readahead for SWP_SYNCHRONOUS_IO devices and zswap */
+ 		if (swap_entry_synchronous(si, entry))
  			folio = swapin_sync(entry, GFP_HIGHUSER_MOVABLE,
 -					    thp_swapin_suitable_orders(vmf) | BIT(0),
 +					    thp_swapin_suitable_orders(si, vmf) | BIT(0),
  					    vmf, NULL, 0);
  		else
  			folio = swapin_readahead(entry, GFP_HIGHUSER_MOVABLE, vmf);
--- 
-2.56.1.windows.1
-
