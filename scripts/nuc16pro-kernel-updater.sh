@@ -495,8 +495,7 @@ vm.dirty_ratio                     = 20
 # for an internet-facing box; linux-tkg sets the same as its Kconfig default.
 vm.mmap_rnd_bits                   = 32
 
-# high-load limits
-fs.file-max                        = 2097152
+# high-load limits (fs.file-max is not set: systemd already raises it to the maximum at boot)
 net.core.netdev_max_backlog        = 16384
 
 # Multi-homed box (2.5GbE bond + WiFi on the same subnet): loose reverse-path filter.

@@ -9,7 +9,7 @@ inside the PKGBUILD's `prepare()`.
 They were collected on 2026-12-02 from the kernel forks listed in
 [finding 21](../docs/TUNING-FINDINGS.md#21-best-of-the-kernel-forks-2026-12-02), each tested on
 CachyOS 7.3.7-2 and compile-checked on the box before it was committed. On 2026-12-22 the set
-moved to CachyOS 7.4.0-1 ([finding 27](../docs/TUNING-FINDINGS.md#27-the-move-to-74-eleven-patches-skipped-and-three-silent-bugs-2026-12-22)):
+moved to CachyOS 7.4.0-1 ([finding 27](../docs/TUNING-FINDINGS.md#27-the-move-to-74-eleven-patches-skipped-and-four-silent-bugs-2026-12-22)):
 seven patches that 7.4 already contains were deleted, 0102, 0600 and 1002 rebased, 0805 and 0806
 replaced by their author's current versions, and 1400 and 1401 added. All of it was compiled
 with the box's config and clang 23.1.8 first.

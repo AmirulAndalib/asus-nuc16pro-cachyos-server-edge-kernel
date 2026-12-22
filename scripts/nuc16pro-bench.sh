@@ -20,6 +20,10 @@
 #   the Panther Lake code generation, -O3, HZ=100, the ADIOS module), because that needs
 #   a reboot into a different kernel image. Do not read "stock" here as "stock
 #   Ubuntu kernel"; read it as "this kernel with the tuning removed".
+#   For the build itself, `record` the shipped setup before and after a reboot into the other
+#   kernel and `compare` the two files. Those runs are not paired and the machine's state
+#   differs between them (uptime, page cache, what is swapped out), so only a clear result
+#   means anything.
 #
 # METHODOLOGY (from section 12, calibrated for this box)
 #   - Round-robin A,B,C / A,B,C so background drift cannot favour one profile.
@@ -46,6 +50,8 @@
 #   PAIRS=7 DUR=20 ./nuc16pro-bench.sh all
 #   ./nuc16pro-bench.sh selftest     # proves the harness calls A-vs-A NOISE
 #   DRY=1 ./nuc16pro-bench.sh all    # print plan, change nothing
+#   ./nuc16pro-bench.sh record 7.3.tsv           # this kernel as it runs now, nothing switched
+#   ./nuc16pro-bench.sh compare 7.3.tsv 7.4.tsv  # second file against the first
 
 # shellcheck disable=SC2016  # apply_root takes code in single quotes; root's shell expands it
 set -uo pipefail
@@ -59,6 +65,9 @@ DRY="${DRY:-0}"
 SHIPPED_OPS=bpfland  # root/ops prefix of the scheduler profile_servermax configures
 WORKDIR="$(mktemp -d /tmp/nuc16pro-bench.XXXXXX)"
 RESULTS="$WORKDIR/results"; mkdir -p "$RESULTS"
+# The disk test's file goes under /var/tmp, on the encrypted root. /tmp is tmpfs on this box,
+# and until 2026-12-22 the "disk" numbers were random reads from RAM.
+DISKFILE="$(mktemp -p /var/tmp --suffix=.nuc16pro-bench-fio)"
 
 SUDO() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -A "$@"; fi; }
 have()  { command -v "$1" >/dev/null 2>&1; }
@@ -69,7 +78,7 @@ cleanup() {
   profile_servermax >/dev/null 2>&1 || true
   printf zstd | SUDO tee /sys/module/zswap/parameters/compressor >/dev/null 2>&1 || true
   verify_servermax || echo "   !! VERIFY FAILED - inspect the box manually"
-  rm -rf "$WORKDIR" 2>/dev/null || true
+  rm -rf "$WORKDIR" "$DISKFILE" 2>/dev/null || true
 }
 # cleanup runs once, from EXIT. INT and TERM only turn the signal into an exit: with cleanup
 # trapped on them directly, Ctrl-C restored the profile and then the benchmark loop carried
@@ -307,7 +316,8 @@ bench_fork() {   # process churn, the container-fleet shape
     | awk '/metrc:/ && $4=="fork" {print $9; exit}'
 }
 bench_disk() {   # 4k random read behind LUKS via io_uring
-  fio --name=ab --filename="$WORKDIR/fio.dat" --size=384M --rw=randread --bs=4k \
+  case "$(findmnt -no FSTYPE -T "$DISKFILE")" in tmpfs|ramfs|'') return 0 ;; esac   # not a disk
+  fio --name=ab --filename="$DISKFILE" --size=2G --rw=randread --bs=4k \
       --iodepth=32 --ioengine=io_uring --direct=1 --runtime="$DUR" --time_based \
       --group_reporting --output-format=json 2>/dev/null \
     | awk -F'[:,]' '/"iops"/{gsub(/[ "]/,"",$2); printf "%d", $2; exit}'
@@ -315,6 +325,10 @@ bench_disk() {   # 4k random read behind LUKS via io_uring
 bench_mem() {   # anonymous-memory churn: drives the zswap compress/decompress path,
                 # which is where the compressor choice actually shows up.
   stress-ng --vm 4 --vm-bytes 1G --vm-method flip --metrics-brief --timeout "${DUR}s" 2>&1     | awk '/metrc:/ && $4=="vm" {print $9; exit}'
+}
+bench_fault() { # page faults per second: RSS counters, memcg charging, zone locks
+  stress-ng --fault 8 --metrics-brief --timeout "${DUR}s" 2>&1 \
+    | awk '/metrc:/ && $4=="fault" {print $9; exit}'
 }
 bench_net() {    # loopback TCP: exercises the stack, NOT the NIC or the bond
   (iperf3 -s -1 -p 5399 >/dev/null 2>&1 &) ; sleep 1
@@ -432,10 +446,83 @@ run_bench() { # run_bench <name> <fn> <higher_better>
   echo
 }
 
+# record <file>: every metric once per round, for ROUNDS rounds, on the machine exactly as it
+# runs. Rows are "metric<TAB>higher_is_better<TAB>value". Metrics are interleaved, so a busy
+# minute costs each of them one sample instead of one of them all its samples.
+record_run() {
+  local out="$1" r m fn hb v
+  { echo "# kernel=$(uname -r) scheduler=$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)"
+    echo "# date=$(date -u +%FT%TZ) uptime_s=$(cut -d. -f1 /proc/uptime) rounds=$ROUNDS dur=${DUR}s"
+    echo "# swap_used_kb=$(awk '/^SwapTotal/{t=$2} /^SwapFree/{f=$2} END{print t-f}' /proc/meminfo)"
+  } > "$out"
+  for r in $(seq 1 "$ROUNDS"); do
+    printf 'round %d/%d load=%s:' "$r" "$ROUNDS" "$(cut -d' ' -f1 /proc/loadavg)"
+    while read -r m fn hb; do
+      v="$($fn < /dev/null)"
+      printf ' %s=%s' "$m" "${v:-failed}"
+      [ -n "$v" ] && printf '%s\t%s\t%s\n' "$m" "$hb" "$v" >> "$out"
+      sleep 1
+    done <<'METRICS'
+httplat bench_httplat 0
+httplat-p99 bench_httplat99 0
+httplat-busy-p99 bench_httplat_busy 0
+wakelat bench_wakelat 0
+ctxswitch bench_switch 1
+fork bench_fork 1
+fault bench_fault 1
+mem bench_mem 1
+net bench_net 1
+disk bench_disk 1
+cpu bench_cpu 1
+METRICS
+    echo
+  done
+}
+
+# compare <a> <b>: medians, and a two-sided Mann-Whitney U test (normal approximation with a
+# continuity correction). The two files come from different boots, so there are no pairs.
+compare_runs() {
+  grep -h '^#' "$1" "$2"
+  awk -F'\t' '
+    function med(a, n,   i, j, t) {
+      for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j > 0 && a[j] > t; j--) a[j+1] = a[j]; a[j+1] = t }
+      return n % 2 ? a[(n+1)/2] : (a[n/2] + a[n/2+1]) / 2 }
+    function erfc(x,   t) { t = 1 / (1 + 0.47047 * x)
+      return (0.3480242 * t - 0.0958798 * t^2 + 0.7478556 * t^3) * exp(-x * x) }
+    /^#/ { next }
+    { if (!($1 in hb)) { order[++m] = $1; hb[$1] = $2 }
+      f = (FILENAME == ARGV[1]) ? 1 : 2; v[$1, f, ++n[$1, f]] = $3 + 0 }
+    END {
+      printf "%-18s %12s %12s %9s %7s  %s\n", "metric", "first", "second", "change", "p", "verdict"
+      for (k = 1; k <= m; k++) { x = order[k]; na = n[x, 1]; nb = n[x, 2]
+        if (na < 4 || nb < 4) { printf "%-18s too few samples (%d, %d)\n", x, na, nb; continue }
+        u = 0
+        for (i = 1; i <= na; i++) for (j = 1; j <= nb; j++)
+          u += (v[x, 2, j] > v[x, 1, i]) ? 1 : (v[x, 2, j] == v[x, 1, i]) ? 0.5 : 0
+        z = u - na * nb / 2; z = (z < 0 ? -z : z) - 0.5; if (z < 0) z = 0
+        z /= sqrt(na * nb * (na + nb + 1) / 12); pv = erfc(z / sqrt(2)); if (pv > 1) pv = 1
+        delete a; for (i = 1; i <= na; i++) a[i] = v[x, 1, i]; ma = med(a, na)
+        delete b; for (i = 1; i <= nb; i++) b[i] = v[x, 2, i]; mb = med(b, nb)
+        d = ma ? (mb - ma) / ma * 100 : 0; better = (hb[x] == 1) ? d > 0 : d < 0
+        verdict = (pv >= 0.01) ? "no clear difference" : better ? "second is BETTER" : "second is WORSE"
+        printf "%-18s %12.0f %12.0f %+8.1f%% %7.4f  %s\n", x, ma, mb, d, pv, verdict }
+    }' "$1" "$2"
+}
+
 main() {
   exec 2>&1   # one stream, so a warning can never be lost to a separately redirected stderr
+  # Nothing is switched in these two modes, so there is nothing to restore on exit.
+  case "${1:-}" in
+    record|compare) trap 'rm -rf "$WORKDIR" "$DISKFILE"' EXIT ;;
+  esac
+  if [ "${1:-}" = compare ]; then
+    [ -r "${2:-}" ] && [ -r "${3:-}" ] || { echo "usage: $0 compare <first.tsv> <second.tsv>"; exit 2; }
+    compare_runs "$2" "$3"; return
+  fi
   # Set before the header so it reports the rounds that actually run.
   case "${1:-}" in
+    record) [ -n "${2:-}" ] || { echo "usage: $0 record <out.tsv>"; exit 2; }
+            ROUNDS="${RECORD_ROUNDS:-9}"; LAT_N="${RECORD_LAT_N:-1000}" ;;
     schedp2dq) ROUNDS="${SCHEDFINAL_ROUNDS:-7}" ;;
     schedlat|schedh2h|cosmostune|bpfltune) ROUNDS="${SCHEDLAT_ROUNDS:-9}"; LAT_N="${SCHEDLAT_N:-1000}" ;;
   esac
@@ -451,6 +538,7 @@ main() {
   for t in stress-ng fio iperf3 curl; do have "$t" || { echo "missing tool: $t"; exit 1; }; done
 
   case "${1:-all}" in
+    record)   record_run "$2" ;;
     selftest) # A-vs-A control: alias ultimate to servermax so both arms are identical.
               # If this does not report NOISE, no verdict from this harness is trustworthy.
               # (Runs the same ROUNDS as every mode; a ROUNDS:-4 default here never applied,
@@ -583,7 +671,7 @@ main() {
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|schedh2h|cosmostune|bpfltune|net|disk|mem|zswap|selftest}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|schedh2h|cosmostune|bpfltune|net|disk|mem|zswap|selftest|record <file>|compare <a> <b>}"; trap - EXIT; exit 2 ;;
   esac
 }
 main "$@"

@@ -528,6 +528,8 @@ removed, not the stock Ubuntu kernel.
 | disk 4k randread | +14.7% | +1.4% | 14.2% | NOISE |
 | loopback TCP | +48.7% | -0.5% | 9.1% | NOISE |
 
+Correction (2026-12-22): the disk rows in this section read RAM, not a disk (finding 27, bug 4).
+
 ### What this settles
 
 **The ultimate profile does not ship.** Not one of its three candidates cleared the noise
@@ -1188,6 +1190,8 @@ journal shows 35 p2dq starts, one per arm, none failed. Medians against cosmos:
 | loopback network | +4.5% noise | +88.5% win |
 | disk (fio) | -37.2% (noise floor 38%) | +20.6% (noise floor 27%) |
 
+Correction (2026-12-22): the disk rows in this section read RAM, not a disk (finding 27, bug 4).
+
 p2dq is worse than cosmos on this box and does not join the fallback chain. The fair-class
 result holds for a third run.
 
@@ -1337,6 +1341,8 @@ within-arm spread:
 | pandemonium | noise | noise | -38.3% | -18.7% | -12.4% | -21.5% | noise |
 | p2dq | noise | noise | -49.9% | noise | -14.9% | noise | noise |
 | fair class (EEVDF) | noise | noise | +86.6% | +91.3% | -20.2% | +22.5% | noise |
+
+Correction (2026-12-22): the disk rows in this section read RAM, not a disk (finding 27, bug 4).
 
 Positive is better than cosmos on every column (the latency columns are inverted). The
 `httplat` noise floor was about 19%, so this run cannot rank request latency; the dedicated
@@ -1631,7 +1637,7 @@ Update 2026-12-22: the owner turned WiFi off on 2026-12-17, so the box runs on t
 alone and there has been no assert since. 7.4 contains the fix and the backport is deleted. The
 question above stays open until WiFi is switched on again.
 
-## 27. The move to 7.4: eleven patches skipped, and three silent bugs (2026-12-22)
+## 27. The move to 7.4: eleven patches skipped, and four silent bugs (2026-12-22)
 
 CachyOS moved `linux-cachyos-server` to 7.4.0 and release .280 shipped it on 2026-12-21. It
 built, booted in QEMU and was published, without 11 of the 38 patches: le9uo, the POC selector
@@ -1693,13 +1699,23 @@ pipe reports failure. Measured on the box: wrong 200 times out of 200, against 0
 therefore never run, and the firmware step's check for paths outside its two directories could
 have passed a large bad archive (the provenance check runs before it, so nothing did).
 
+**Bug 4: the disk benchmark never touched a disk.** `nuc16pro-bench.sh` put fio's file under
+`/tmp`, which is tmpfs on this box. Every "disk" number it produced (sections 16, 22, 24 and 25)
+is 4k random reads from RAM through io_uring, which is why they came out near 1M IOPS; the
+encrypted NVMe gives about 207k at the same queue depth. No decision rested on them: they
+measure CPU cost per I/O, and the schedulers were chosen on latency and network. What they
+cannot support is the claim in section 16 that ADIOS is steadier than mq-deadline. The file is
+under `/var/tmp` now, and the test refuses to run on tmpfs. The dm-crypt measurement in section 10
+was run separately on the real device and stands.
+
 `scripts/repo-audit.sh` now fails on bugs 2 and 3, and on a patch without a row in
 `patches/README.md`; run against the tree before this change, all three checks fail.
 
 **Config.** Four lines of `servermax.config` did nothing: `NFT_CHAIN_NAT` and
 `SND_SOC_SOF_INTEL_SOUNDWIRE_LINK` do not exist, `THUNDERBOLT` has been `USB4` for years, and
 `IWLMEI` depends on `BROKEN`. They are gone (`NFT_NAT` is asked for by its real name), and the
-build now names any fragment line the kernel ignored.
+build now names any fragment line the kernel ignored. `fs.file-max = 2097152` is gone from the
+sysctl file: systemd raises that limit to the maximum at boot, so the line lowered it.
 
 **The build helper** had been left on clang 23.1.7 when 23.1.8 came out, so distcc switched
 itself off for .280. It now follows LLVM releases on its own (`oracle/kbuild-helper/update.sh`,

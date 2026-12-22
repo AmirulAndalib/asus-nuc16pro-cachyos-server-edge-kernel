@@ -79,7 +79,7 @@ Rows with a link are backed by a measurement in the findings.
 | NVMe | Power states off (`nvme_core.default_ps_max_latency_us=0`), `nr_requests=1023` |
 | dm-crypt | `no-read-workqueue,no-write-workqueue` on every LUKS device ([measured](docs/TUNING-FINDINGS.md#dm-crypt-workqueue-bypass)) |
 | Block layer | Kernel-default wbt; `rq_affinity=2` on SSD and NVMe, completion on the submitting CPU. It measured below the noise floor ([earlier test](docs/TUNING-FINDINGS.md#block-layer-tried-wbt-off-plus-rq_affinity2-measured-nothing-reverted)) and is kept as a sound small gain |
-| Limits | `fs.file-max=2097152`, inotify `max_user_watches=1048576`, `max_user_instances=1024` |
+| Limits | inotify `max_user_watches=1048576`, `max_user_instances=1024` |
 
 ### Network
 
@@ -363,6 +363,7 @@ A setting stays only if it has a measurement behind it
 ([finding 12](docs/TUNING-FINDINGS.md#12-verification-discipline)).
 `scripts/nuc16pro-bench.sh` is the A/B harness for runtime tuning on the live box; run
 `nuc16pro-bench.sh selftest` first, which must report NOISE for its verdicts to mean anything.
+To compare two kernels, run `record` before and after the reboot and `compare` the two files.
 `scripts/repo-audit.sh` runs the repository's mechanical checks (shell and YAML syntax, the
 generated updater, host data, em dashes, the command line quoted above, action pinning,
 workflow references, markdown links) and runs in CI.
@@ -388,7 +389,7 @@ The findings, newest last:
 | [24](docs/TUNING-FINDINGS.md#24-is-scx_cosmos-the-best-scheduler-here-a-latency-check-and-a-head-to-head-2026-12-08) | Request latency across every scheduler, paired round-by-round verdicts |
 | [25](docs/TUNING-FINDINGS.md#25-cosmos-and-bpfland-flags-measured-bpfland-becomes-the-scheduler-2026-12-09) | cosmos and bpfland flags measured; scx_bpfland -s 20000 ships |
 | [26](docs/TUNING-FINDINGS.md#26-wifi-firmware-asserts-at-320-mhz-and-the-recovery-takes-the-box-down-2026-12-17) | WiFi firmware asserts at 320 MHz and the recovery resets the box; fixed in 7.4 |
-| [27](docs/TUNING-FINDINGS.md#27-the-move-to-74-eleven-patches-skipped-and-three-silent-bugs-2026-12-22) | The move to 7.4: 11 patches skipped quietly, a release list in the wrong order, `grep -q` under `pipefail` |
+| [27](docs/TUNING-FINDINGS.md#27-the-move-to-74-eleven-patches-skipped-and-four-silent-bugs-2026-12-22) | The move to 7.4: 11 patches skipped quietly, a release list in the wrong order, `grep -q` under `pipefail`, a disk benchmark that read RAM |
 
 ## Archive
 
