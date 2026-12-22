@@ -38,7 +38,14 @@ trim() {  # keep the tree within what the GitHub runner pulls and holds
     ccache -d "$d/ccache" --max-size 12G --cleanup >/dev/null
     rm -f "$d/ccache/ccache.conf"
   fi
-  [ -d "$d/thinlto" ] && find -P "$d/thinlto" -xdev -type f -mtime +14 -delete
+  if [ -d "$d/thinlto" ]; then
+    find -P "$d/thinlto" -xdev -type f -mtime +14 -delete
+    # lld prunes only the runner's copy, so cap this one too: newest 8 GiB, about two builds.
+    find -P "$d/thinlto" -xdev -type f -name 'llvmcache-*' -printf '%T@ %s %p\0' | sort -zrn |
+      awk -v RS='\0' -v max=8589934592 \
+        '{ t += $2 } t > max { sub(/^[^ ]+ [^ ]+ /, ""); printf "%s%c", $0, 0 }' |
+      xargs -0r rm -f --
+  fi
   du -sh "$d"
 }
 
