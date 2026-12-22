@@ -1477,6 +1477,8 @@ wins or loses a metric at 8 of 9 paired rounds (p<=0.02).
 | Fork, CPU | no call | no call |
 | Disk | no call | wins 8/9 (+9%) |
 
+Correction (2026-12-22): the disk row read RAM, not a disk (finding 27, bug 4).
+
 **Decision.** cosmos stays. No scheduler wins without a loss. bpfland is a real trade-off:
 about half the HTTP tail and 40% more loopback throughput when every CPU is busy, against 6%
 slower typical requests and 20% fewer context switches. Most of the box's time is at normal
@@ -1700,11 +1702,13 @@ therefore never run, and the firmware step's check for paths outside its two dir
 have passed a large bad archive (the provenance check runs before it, so nothing did).
 
 **Bug 4: the disk benchmark never touched a disk.** `nuc16pro-bench.sh` put fio's file under
-`/tmp`, which is tmpfs on this box. Every "disk" number it produced (sections 16, 22, 24 and 25)
+`/tmp`, which is tmpfs on this box. Every "disk" number it produced (sections 16, 22 and 24)
 is 4k random reads from RAM through io_uring, which is why they came out near 1M IOPS; the
-encrypted NVMe gives about 207k at the same queue depth. No decision rested on them: they
-measure CPU cost per I/O, and the schedulers were chosen on latency and network. What they
-cannot support is the claim in section 16 that ADIOS is steadier than mq-deadline. The file is
+encrypted NVMe gives about 207k at the same queue depth. They measure CPU cost per I/O. One
+decision did rest on them: in section 22, cake had to win on disk to replace cosmos, and did
+not. Section 25 has since replaced cosmos with bpfland on latency and network, so nothing in use
+depends on it, but cake was never tested on a real disk. Nor can they support the claim in
+section 16 that ADIOS is steadier than mq-deadline. The file is
 under `/var/tmp` now, and the test refuses to run on tmpfs. The dm-crypt measurement in section 10
 was run separately on the real device and stands.
 
@@ -1739,9 +1743,10 @@ the same state: 7.3.10 had been up for 34 hours with 16.8 GB in swap, 7.4 for 32
 14.2 GB, and a fresh boot has less fragmented memory, which may be part of the page fault gain.
 
 A second run on what ships (release .283, bpfland build .208, 32 minutes up) gave the same three
-gains against 7.3.10: page faults +12.1% (p 0.0004), context switches +4.8% (0.005), disk +1.0%
-(0.006). Wake-up latency came out at +5.8% with p 0.16, so a slowdown is not established. The
-newer bpfland build alone changed nothing measurable.
+gains against the same 7.3.10 run: page faults +12.1% (p 0.0004), context switches +4.8% (0.005),
+disk +1.0% (0.006). Wake-up latency came out at +5.8% with p 0.16, so a slowdown is not
+established. The newer bpfland build alone changed nothing measurable. It repeats the 7.4 side
+only: the baseline and the difference in uptime are the same as in the first comparison.
 
 **The build caches** had two faults of their own, found because the cache download took 25 minutes:
 

@@ -26,6 +26,8 @@ name: Version drift check (kernel + scx vs upstream latest)
 #           a build for that component was already queued/running).
 #   red   - drift with nothing running and nothing dispatched. That is the genuinely broken
 #           state: a build workflow completed and the repo is still behind.
+#           Also red, on every trigger but the cron: the newest kernel was built without some
+#           of patches/. The cron only warns, so a green cron run does not mean it was fixed.
 # Previously the job went red for the entire window between an upstream release and the
 # next daily build. That window was noise rather than signal, and it is now closed by
 # dispatching the build instead of waiting for it.
@@ -395,7 +397,7 @@ jobs:
           CV="$CACHY_VARIANT"
 
           # Per component, describe what is being done about the drift. "unhandled" and
-          # "dispatch FAILED" are the only states that fail the job.
+          # "dispatch FAILED" are the only drift states that fail the job.
           describe() {
             local state="$1" action="$2"
             if [ "$state" != 'DRIFT' ]; then
@@ -438,6 +440,8 @@ jobs:
               echo "The newest kernel is the plain CachyOS one: the build with patches/ failed."
             elif [ -n "$SKIPPED" ]; then
               echo "Patches the newest kernel was built without: \`$SKIPPED\`"
+            elif [ "$FALLBACK" = unknown ]; then
+              echo "The newest kernel's BUILD_MANIFEST could not be read, so its patches were not checked."
             else
               echo "Every patch in patches/ that this kernel still needs is applied."
             fi
@@ -504,12 +508,14 @@ jobs:
 
           # A patch that stopped applying does not hold back the kernel, so without this a release
           # could go out missing eleven of them (7.4.0, 2026-12-22) with only a warning in the
-          # build log. Red once, when a build finishes; the cron runs only repeat the warning.
+          # build log. Red after each build and on a manual run; the cron only repeats the warning.
           if [ -n "$SKIPPED" ] || [ "$FALLBACK" = unpatched ]; then
             level=warning
             [ "$EVENT" = 'schedule' ] || level=error
             echo "::$level title=Kernel shipped without some patches::$OKT was built without: ${SKIPPED:-all of patches/}; rebase or delete them"
             [ "$level" = warning ] || exit 1
+          elif [ "$FALLBACK" = unknown ]; then
+            echo "::warning title=Patches not checked::could not read BUILD_MANIFEST of $OKT"
           fi
 
           if [ "$KERNEL_STATE" = 'current' ] && [ "$SCX_STATE" = 'current' ]; then

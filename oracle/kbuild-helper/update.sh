@@ -17,7 +17,11 @@ cd "$(dirname "$(readlink -f "$0")")"
 VERSION_FILE=/etc/kbuild-helper.version
 
 exec 9> /run/lock/kbuild-helper-update.lock
-flock -n 9 || { echo "another update is running"; exit 0; }
+if [ "$FORCE" -eq 1 ]; then
+  flock -w 1800 9 || { echo "another update has held the lock for 30 minutes" >&2; exit 1; }
+else
+  flock -n 9 || { echo "another update is running"; exit 0; }
+fi
 
 llvm_version="" llvm_sha256=""
 read -r llvm_version llvm_sha256 < <(curl -fsSL --retry 3 --max-time 60 \
@@ -49,6 +53,12 @@ start() {  # start <image>
     "$1" >/dev/null
 }
 
+# Docker reports a container in a restart loop as running, so the restart count has to be 0 too.
+stays_up() {
+  sleep 5
+  [ "$(docker inspect -f '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}' kbuild-helper 2>/dev/null)" = "true false 0" ]
+}
+
 echo "updating clang ${have:-none} to ${llvm_version} (sha256 ${llvm_sha256})"
 docker build --pull --build-arg LLVM_VERSION="$llvm_version" --build-arg LLVM_SHA256="$llvm_sha256" \
   -t kbuild-helper:next .
@@ -67,13 +77,10 @@ if [ "$FORCE" -eq 0 ] && pgrep -u kbci >/dev/null; then
 fi
 
 previous="$(docker inspect -f '{{.Image}}' kbuild-helper 2>/dev/null || true)"
-start kbuild-helper:next
-sleep 2
-if [ "$(docker inspect -f '{{.State.Running}}' kbuild-helper)" != true ]; then
+if ! start kbuild-helper:next || ! stays_up; then
   docker logs --tail 20 kbuild-helper >&2 || true
   if [ -n "$previous" ]; then
-    start "$previous"
-    echo "the new container did not stay up; back on the previous image" >&2
+    start "$previous" && echo "the new container did not stay up; back on the previous image" >&2
   fi
   exit 1
 fi

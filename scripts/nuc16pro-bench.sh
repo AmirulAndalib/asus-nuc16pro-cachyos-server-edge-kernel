@@ -72,13 +72,14 @@ DISKFILE="$(mktemp -p /var/tmp --suffix=.nuc16pro-bench-fio)"
 SUDO() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -A "$@"; fi; }
 have()  { command -v "$1" >/dev/null 2>&1; }
 
+drop_tmp() { rm -rf "$WORKDIR" "$DISKFILE" 2>/dev/null || true; }
 cleanup() {
   echo
   echo ">> restoring servermax profile (guaranteed on exit)"
   profile_servermax >/dev/null 2>&1 || true
   printf zstd | SUDO tee /sys/module/zswap/parameters/compressor >/dev/null 2>&1 || true
   verify_servermax || echo "   !! VERIFY FAILED - inspect the box manually"
-  rm -rf "$WORKDIR" "$DISKFILE" 2>/dev/null || true
+  drop_tmp
 }
 # cleanup runs once, from EXIT. INT and TERM only turn the signal into an exit: with cleanup
 # trapped on them directly, Ctrl-C restored the profile and then the benchmark loop carried
@@ -481,6 +482,7 @@ METRICS
 
 # compare <a> <b>: medians, and a two-sided Mann-Whitney U test (normal approximation with a
 # continuity correction). The two files come from different boots, so there are no pairs.
+# With 5 samples a side p cannot get below 0.01 even when the runs do not overlap, hence 6.
 compare_runs() {
   grep -h '^#' "$1" "$2"
   awk -F'\t' '
@@ -495,7 +497,7 @@ compare_runs() {
     END {
       printf "%-18s %12s %12s %9s %7s  %s\n", "metric", "first", "second", "change", "p", "verdict"
       for (k = 1; k <= m; k++) { x = order[k]; na = n[x, 1]; nb = n[x, 2]
-        if (na < 4 || nb < 4) { printf "%-18s too few samples (%d, %d)\n", x, na, nb; continue }
+        if (na < 6 || nb < 6) { printf "%-18s too few samples (%d, %d)\n", x, na, nb; continue }
         u = 0
         for (i = 1; i <= na; i++) for (j = 1; j <= nb; j++)
           u += (v[x, 2, j] > v[x, 1, i]) ? 1 : (v[x, 2, j] == v[x, 1, i]) ? 0.5 : 0
@@ -513,7 +515,7 @@ main() {
   exec 2>&1   # one stream, so a warning can never be lost to a separately redirected stderr
   # Nothing is switched in these two modes, so there is nothing to restore on exit.
   case "${1:-}" in
-    record|compare) trap 'rm -rf "$WORKDIR" "$DISKFILE"' EXIT ;;
+    record|compare) trap drop_tmp EXIT ;;
   esac
   if [ "${1:-}" = compare ]; then
     [ -r "${2:-}" ] && [ -r "${3:-}" ] || { echo "usage: $0 compare <first.tsv> <second.tsv>"; exit 2; }
@@ -534,7 +536,7 @@ main() {
   echo "==================================================================="
   echo
   # The profile list is set per mode further down, so a dry run reports only the mode.
-  if [ "$DRY" = 1 ]; then echo "(DRY=1) mode=${1:-all}: header only, nothing switched"; trap - EXIT; exit 0; fi
+  if [ "$DRY" = 1 ]; then echo "(DRY=1) mode=${1:-all}: header only, nothing switched"; trap drop_tmp EXIT; exit 0; fi
   for t in stress-ng fio iperf3 curl; do have "$t" || { echo "missing tool: $t"; exit 1; }; done
 
   case "${1:-all}" in
@@ -671,7 +673,7 @@ main() {
               run_bench fork bench_fork 1
               run_bench disk bench_disk 1
               run_bench net bench_net 1 ;;
-    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|schedh2h|cosmostune|bpfltune|net|disk|mem|zswap|selftest|record <file>|compare <a> <b>}"; trap - EXIT; exit 2 ;;
+    *) echo "usage: $0 {all|sched|scheds|schedp2dq|schedall|schedcake|schedlat|schedh2h|cosmostune|bpfltune|net|disk|mem|zswap|selftest|record <file>|compare <a> <b>}"; trap drop_tmp EXIT; exit 2 ;;
   esac
 }
 main "$@"
