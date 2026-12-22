@@ -17,6 +17,8 @@ on:
       - 'scripts/build-cachyos-pacman.sh'
       - 'scripts/test-kernel-boot.sh'
       - 'config/servermax.config'
+      - 'patches/*.patch'
+      - 'scripts/nuc16pro-apply-patches.sh'
   workflow_dispatch:
     inputs:
       publish:
