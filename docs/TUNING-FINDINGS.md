@@ -1720,3 +1720,29 @@ sysctl file: systemd raises that limit to the maximum at boot, so the line lower
 **The build helper** had been left on clang 23.1.7 when 23.1.8 came out, so distcc switched
 itself off for .280. It now follows LLVM releases on its own (`oracle/kbuild-helper/update.sh`,
 every three hours).
+
+**On the box.** Release .281 carries all 33 patches (none skipped, no fallback, distcc on). It
+booted once, was confirmed and became the default, with the same containers running as before.
+`record` and `compare`, 9 rounds per kernel, same scheduler build (bpfland `-s 20000`), medians:
+
+| Metric | 7.3.10 | 7.4.0 | Change | p |
+|---|---|---|---|---|
+| Page faults/s | 194028 | 218746 | +12.7% | 0.0004 |
+| 4k random read IOPS, encrypted NVMe | 200274 | 203081 | +1.4% | 0.006 |
+| Context switches/s | 1315056 | 1390127 | +5.7% | 0.008 |
+| Wake-up latency (lower is better) | 107148 | 117210 | +9.4% | 0.022 |
+
+The bar set beforehand is p < 0.01, so the first three count and the wake-up latency does not,
+though it leans the wrong way and is worth measuring again. HTTP latency (median, p99 and p99
+under load), fork, memory, network and CPU showed no clear difference. The kernels were not in
+the same state: 7.3.10 had been up for 34 hours with 16.8 GB in swap, 7.4 for 32 minutes with
+14.2 GB, and a fresh boot has less fragmented memory, which may be part of the page fault gain.
+
+**The build caches** had two faults of their own, found because the cache download took 25 minutes:
+
+- The helper's ccache was 34 GB against a 24 GB cap. CI uploads its own size counters, already
+  trimmed to the cap, so the single `ccache --cleanup` recounted and deleted nothing. It runs
+  twice now, and the cap is 12 GB, about two builds.
+- lld's ThinLTO cache was empty in every build: the flags were on `LDFLAGS_MODULE`, which only
+  reaches the final `.ko` link, after the code exists. They are on `KBUILD_LDFLAGS` now. On
+  btrfs a relink dropped from 12 s to 2 s with a byte-identical object.
