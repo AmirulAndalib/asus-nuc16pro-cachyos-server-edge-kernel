@@ -66,6 +66,27 @@ Verify: `for d in /sys/kernel/mm/transparent_hugepage/hugepages-*kB; do echo "$(
 
 Revert: `systemctl disable --now nuc16pro-servermax-mm.service` and write `never` back.
 
+### THP defrag: `madvise`, not `defer+madvise`
+
+`defer+madvise` ran from 2026-12-02 to 2026-12-23. Under it `kswapd` reclaimed about 2.3 TB in
+21 hours while 7 to 8 GB stayed free: each fault that misses a huge page wakes `kswapd`, which
+drops page cache to build one. Six 11-second windows under the normal load of ~100 containers, in
+the order A B B A A B (A = `defer+madvise`, B = `madvise`), mean per window:
+
+| counter | `defer+madvise` | `madvise` |
+| ------- | --------------- | --------- |
+| memory PSI, some | 205 ms | 4.8 ms |
+| pages reclaimed by kswapd | 191759 | 0 |
+| file refaults | 43149 | 10758 |
+| major faults | 20305 | 23253 |
+| huge-page faults served | 212 | 155 |
+
+One `defer+madvise` window held most of the pressure (585 ms), but the other two were also above
+the `madvise` mean (17 and 12 ms). The cost is fewer huge pages at fault time; `khugepaged` still
+collapses memory later. The major-fault difference is inside the spread between windows.
+
+Revert: `echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag`.
+
 ### dm-crypt workqueue bypass
 
 The root LV and both media disks are LUKS, so every container read and write pays the
@@ -1092,7 +1113,7 @@ change (2026-12-02 04:27: TCP retransmits 0.65% of segments, 0 OOM kills, THP fa
   can only be built in when `TRUSTED_KEYS` and `ENCRYPTED_KEYS` are, and CachyOS has those as
   modules.
 - LLVM Polly flags (XanMod's set) when the CI clang has Polly, probed with a real loop.
-- Runtime: THP defrag `defer+madvise`, `vm.mmap_rnd_bits=32`, `rq_affinity=2` on SSD and NVMe.
+- Runtime: THP defrag `defer+madvise` (replaced by `madvise` on 2026-12-23), `vm.mmap_rnd_bits=32`, `rq_affinity=2` on SSD and NVMe.
 - The CachyOS pacman build on `beta/cachyos` applies the same patches inside the PKGBUILD's
   `prepare()` with the same skip and fallback rules.
 

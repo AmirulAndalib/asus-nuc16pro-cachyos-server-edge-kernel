@@ -742,12 +742,12 @@ RemainAfterExit=yes
 # fragmentation and another rung for the allocator to try and fail on. The PMD order keeps
 # "inherit" so it continues to follow the global enabled=always.
 ExecStart=/bin/sh -c 'for o in 16 32 64; do e=/sys/kernel/mm/transparent_hugepage/hugepages-$${o}kB/enabled; [ -w "$e" ] && echo always > "$e" || true; done; true'
-# THP defrag: defer+madvise (zen and linux-tkg default). A fault in an madvise region may
-# compact directly as before; every other fault that misses a huge page wakes kcompactd to
-# defragment in the background instead of falling straight back to small pages for good.
-# Measured before the change (2026-12-02, 23h uptime): thp_fault_alloc 225267 against
-# thp_fault_fallback 3007842, so most huge-page faults were falling back.
-ExecStart=/bin/sh -c '[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag || true'
+# THP defrag: madvise. Only a fault in an madvise region may compact; every other fault that
+# misses a huge page takes small pages at once. defer+madvise (zen and linux-tkg default, used
+# here 2026-12-02 to 2026-12-23) woke kswapd on each of those misses, and with ~100 containers
+# it threw away page cache that was read straight back while 7-8 GB sat free. Measured
+# 2026-12-23, see "THP defrag" in docs/TUNING-FINDINGS.md.
+ExecStart=/bin/sh -c '[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo madvise > /sys/kernel/mm/transparent_hugepage/defrag || true'
 # Let the kernel reclaim THPs that are mostly zero-filled instead of pinning the memory.
 # Matters more once the mid orders are live, since there are simply more THPs around.
 ExecStart=/bin/sh -c '[ -w /sys/kernel/mm/transparent_hugepage/shrink_underused ] && echo 1 > /sys/kernel/mm/transparent_hugepage/shrink_underused || true'

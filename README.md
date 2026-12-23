@@ -64,7 +64,7 @@ Rows with a link are backed by a measurement in the findings.
 
 | Setting | Value |
 | ------- | ----- |
-| THP | `always`, defrag `defer+madvise`, plus mTHP orders 16k/32k/64k ([measured](docs/TUNING-FINDINGS.md#multi-size-thp-mthp-the-biggest-single-win)); `shrink_underused=1` |
+| THP | `always`, defrag `madvise`, plus mTHP orders 16k/32k/64k ([measured](docs/TUNING-FINDINGS.md#multi-size-thp-mthp-the-biggest-single-win)); `shrink_underused=1` |
 | MGLRU | Fully enabled (`0x0007`), with frequency-guided promotion (MGLRU-FG, part of CachyOS's tree since 7.4) |
 | Working set | le9uo protection on for anon only: once anon pages are under 15% of RAM, none are swapped out (`vm.anon_min_ratio=15`). Its clean-file floor is off (`vm.clean_min_ratio=0`, `vm.clean_low_ratio=0`): at 15% it caused boot-time OOMs with free swap ([finding 23](docs/TUNING-FINDINGS.md#23-le9uos-clean-file-floor-caused-boot-time-ooms-with-free-swap-2026-12-04)) |
 | zswap | zstd, zsmalloc, 30% pool ceiling, shrinker off ([measured](docs/TUNING-FINDINGS.md#18-deep-audit-zswap-was-leaking-to-disk-and-the-kernel-was-built--o2-2026-11-13)) |
